@@ -1,0 +1,31 @@
+const svg = (body: string) =>
+  `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
+
+export const ICONS = {
+  observe: svg('<path d="M12 3c-4.5 0-8 3.5-9 9 1 5.5 4.5 9 9 9s8-3.5 9-9c-1-5.5-4.5-9-9-9z" opacity=".0"/><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/>'),
+  track: svg('<path d="M7 3 5 21M17 3l2 18M5.6 7h12.8M5.2 12h13.6M4.8 17h14.4"/>'),
+  station: svg('<path d="M3 10 12 4l9 6M5 10v9h14v-9M9 19v-5h6v5M3 19h18"/>'),
+  train: svg('<rect x="5" y="3" width="14" height="13" rx="3"/><path d="M5 10h14M8.5 19 7 21M15.5 19 17 21M8 16v1.5M16 16v1.5"/><circle cx="9" cy="13" r=".6" fill="currentColor"/><circle cx="15" cy="13" r=".6" fill="currentColor"/>'),
+  trees: svg('<path d="M12 3 6 12h3l-4 6h14l-4-6h3z"/><path d="M12 18v3"/>'),
+  demolish: svg('<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>'),
+  money: svg('<circle cx="12" cy="12" r="9"/><path d="M15 9.2c-.6-.9-1.7-1.4-3-1.4-1.7 0-3 .9-3 2.1 0 2.9 6 1.4 6 4.2 0 1.2-1.3 2.1-3 2.1-1.4 0-2.5-.6-3.1-1.5M12 6v1.8M12 16.2V18"/>'),
+  people: svg('<circle cx="9" cy="8" r="3.2"/><path d="M3 20c.6-3.6 3-5.6 6-5.6s5.4 2 6 5.6"/><circle cx="17" cy="9" r="2.4"/><path d="M16.5 14.4c2.4.2 4 1.8 4.5 4.6"/>'),
+  pause: svg('<path d="M9 5v14M15 5v14"/>'),
+  play: svg('<path d="M7 4.5v15l12-7.5z" fill="currentColor" stroke="none"/>'),
+  fast: svg('<path d="M3 5v14l8.5-7zM12.5 5v14L21 12z" fill="currentColor" stroke="none"/>'),
+  faster: svg('<path d="M2 6v12l6-6zM9 6v12l6-6zM16 6v12l6-6z" fill="currentColor" stroke="none"/>'),
+  menu: svg('<path d="M4 7h16M4 12h16M4 17h16"/>'),
+  close: svg('<path d="M6 6l12 12M18 6 6 18"/>'),
+  flag: svg('<path d="M5 21V4M5 4h11l-2 4 2 4H5"/>'),
+  book: svg('<path d="M4 5.5C4 4.7 4.7 4 5.5 4H11v16H5.5c-.8 0-1.5-.7-1.5-1.5zM20 5.5c0-.8-.7-1.5-1.5-1.5H13v16h5.5c.8 0 1.5-.7 1.5-1.5z"/>'),
+  camera: svg('<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>'),
+  target: svg('<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>'),
+  sound: svg('<path d="M4 9v6h4l5 4V5L8 9zM16.5 8.5c1 1 1.5 2.2 1.5 3.5s-.5 2.5-1.5 3.5M19 6c1.8 1.7 2.8 3.7 2.8 6s-1 4.3-2.8 6"/>'),
+  mute: svg('<path d="M4 9v6h4l5 4V5L8 9zM17 9l5 6M22 9l-5 6"/>'),
+  planet: svg('<circle cx="12" cy="12" r="6.5"/><path d="M3.5 15.5c-1.6 2 .1 3.2 3.6 2.7 3-.4 6.9-2 10-4.2 3.6-2.6 5.5-5.4 4-6.7-.8-.7-2.3-.7-4.1-.2"/>'),
+  help: svg('<circle cx="12" cy="12" r="9"/><path d="M9.6 9.3c.3-1.4 1.3-2.2 2.6-2.2 1.5 0 2.6 1 2.6 2.3 0 1.9-2.6 2.1-2.6 4"/><circle cx="12.2" cy="16.8" r=".6" fill="currentColor"/>'),
+  download: svg('<path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19h14"/>'),
+  upload: svg('<path d="M12 15V4M7.5 8.5 12 4l4.5 4.5M5 19h14"/>'),
+  blur: svg('<circle cx="12" cy="12" r="3"/><path d="M3 7h18M3 17h18" opacity=".55"/>'),
+  share: svg('<circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="m8.2 10.8 7.6-3.6M8.2 13.2l7.6 3.6"/>'),
+};
