@@ -1,22 +1,17 @@
-import { defineConfig } from 'vite';
+import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
+  // 相對路徑：可直接部署到 GitHub Pages 的子路徑
   base: './',
   build: {
-    outDir: 'dist',
-    sourcemap: false,
     target: 'es2022',
-    chunkSizeWarningLimit: 900,
+    chunkSizeWarningLimit: 800,
     rollupOptions: {
       output: {
-        manualChunks: {
-          three: ['three'],
-        },
+        manualChunks: { three: ['three'] },
       },
     },
   },
-  server: {
-    port: 5173,
-    host: '127.0.0.1',
-  },
+  server: { host: '127.0.0.1', port: 5173 },
+  test: { include: ['tests/**/*.test.ts'] },
 });

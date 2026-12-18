@@ -1,19 +1,24 @@
 {
-  "name": "miniworld-railway-diorama",
-  "version": "1.0.0",
+  "name": "miniworld",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
+  "description": "微縮鐵道星球：在一顆六角格小行星上鋪鐵軌、蓋車站、讓小火車把城鎮連起來。",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "three": "^0.172.0"
+    "simplex-noise": "^4.0.3",
+    "three": "^0.187.0"
   },
   "devDependencies": {
-    "@types/three": "^0.172.0",
-    "typescript": "^5.7.3",
-    "vite": "^6.1.0"
+    "@types/three": "^0.187.0",
+    "typescript": "^5.9.3",
+    "vite": "^7.2.0",
+    "vitest": "^3.2.7"
   }
 }
