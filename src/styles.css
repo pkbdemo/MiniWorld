@@ -82,16 +82,21 @@ button { font: inherit; color: inherit; }
 /* ───────── 右側：任務、資訊 ───────── */
 .side { position: absolute; top: 76px; right: 14px; width: 272px; display: flex; flex-direction: column; gap: 10px; pointer-events: none; }
 .side > * { pointer-events: auto; }
-.goal { padding: 12px 14px; cursor: pointer; transition: transform 0.15s; }
-.goal:hover { transform: translateY(-1px); }
-.goal-head { display: flex; gap: 6px; align-items: center; font-size: 12px; font-weight: 700; color: var(--brass); letter-spacing: 0.08em; }
-.goal-head .icon { width: 15px; height: 15px; }
-.goal-title { font-weight: 700; font-size: 15px; margin: 4px 0 2px; }
-.goal-hint { font-size: 13px; color: var(--ink-2); line-height: 1.5; }
-.goal-meta { font-size: 11.5px; color: var(--ink-3); margin-top: 6px; }
-.goal.pulse { animation: pulse 0.7s ease; }
-@keyframes pulse { 0% { transform: scale(1); } 40% { transform: scale(1.03); box-shadow: 0 0 0 4px rgba(217, 130, 43, 0.35), var(--shadow); } 100% { transform: scale(1); } }
-
+.weather { padding: 11px 14px 12px; }
+.wx-head { display: flex; justify-content: space-between; align-items: center; font-size: 11.5px; font-weight: 700; color: var(--brass); letter-spacing: 0.06em; }
+.wx-chips { display: flex; gap: 4px; letter-spacing: 0; font-weight: 500; }
+.wx-main { display: flex; align-items: center; gap: 10px; margin: 8px 0 6px; }
+.wx-icon .icon { width: 34px; height: 34px; color: var(--ink); }
+.wx-text { flex: 1; min-width: 0; }
+.wx-place { font-size: 12px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wx-cond { font-weight: 700; font-size: 16px; }
+.wx-temp { font-size: 26px; font-weight: 300; font-variant-numeric: tabular-nums; }
+.wx-row { display: flex; gap: 6px; align-items: center; font-size: 13px; color: var(--ink-2); }
+.wx-row .icon { width: 16px; height: 16px; }
+.wx-line { font-size: 12.5px; color: var(--ink-2); margin-top: 3px; }
+.site { display: flex; gap: 8px; align-items: center; padding: 9px 14px; border: 0; cursor: pointer; text-align: left; font-size: 13px; color: var(--ink-2); }
+.site .icon { width: 16px; height: 16px; color: var(--brass); flex: none; }
+.site:hover { color: var(--ink); }
 .inspector { padding: 12px 14px 14px; }
 .insp-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
 .insp-title { font-weight: 800; font-size: 17px; }
@@ -107,7 +112,7 @@ button { font: inherit; color: inherit; }
 .btn.primary:hover { background: #275c43; }
 .btn.danger { color: var(--red); }
 .btn.danger:hover { background: var(--red-2); }
-.btn:focus-visible, .tool:focus-visible, .seg-btn:focus-visible, .icon-btn:focus-visible, .menu-item:focus-visible, .kind:focus-visible { outline: 2px solid var(--brass); outline-offset: 2px; }
+.btn:focus-visible, .tool:focus-visible, .seg-btn:focus-visible, .icon-btn:focus-visible, .menu-item:focus-visible { outline: 2px solid var(--brass); outline-offset: 2px; }
 
 /* ───────── 日誌 ───────── */
 .journal { position: absolute; left: 14px; bottom: 14px; width: 300px; max-height: 30vh; display: flex; flex-direction: column; overflow: hidden; }
@@ -132,6 +137,7 @@ button { font: inherit; color: inherit; }
 .tool kbd { position: absolute; top: 4px; right: 7px; font: 10px var(--mono); color: var(--ink-3); }
 .tool:hover { background: var(--paper-2); color: var(--ink); }
 .tool.active { background: var(--ink); color: var(--paper); }
+.toolbar-sep { width: 1px; background: var(--line); margin: 8px 4px; }
 .tool.active kbd { color: rgba(255, 255, 255, 0.5); }
 
 .hint { background: rgba(28, 33, 52, 0.88); color: #f4efe4; padding: 7px 14px; border-radius: 999px; font-size: 13px; backdrop-filter: blur(6px); max-width: min(92vw, 560px); text-align: center; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25); }
@@ -143,28 +149,16 @@ button { font: inherit; color: inherit; }
 .pill { border: 0; background: rgba(255, 255, 255, 0.14); color: #fff; padding: 5px 12px; border-radius: 999px; cursor: pointer; font-size: 12.5px; }
 .pill:hover { background: rgba(255, 255, 255, 0.24); }
 
-.kinds { display: flex; gap: 6px; padding: 6px; background: var(--paper); border-radius: 16px; box-shadow: var(--shadow); }
-.kind { display: flex; align-items: center; gap: 9px; border: 1px solid transparent; background: transparent; padding: 7px 12px 7px 8px; border-radius: 12px; cursor: pointer; text-align: left; position: relative; }
-.kind:hover { background: var(--paper-2); }
-.kind.active { border-color: var(--green); background: var(--green-2); }
-.kind.locked { opacity: 0.55; }
-.kind-text { display: flex; flex-direction: column; line-height: 1.25; }
-.kind-text b { font-size: 13px; }
-.kind-text small { font-size: 11.5px; color: var(--ink-2); }
-.kind-lock { position: absolute; inset: auto 8px -9px auto; font-size: 10.5px; background: var(--ink); color: var(--paper); padding: 1px 6px; border-radius: 6px; white-space: nowrap; }
-.kind-lock:empty { display: none; }
-.kind-swatch { width: 26px; height: 26px; border-radius: 8px; flex: none; }
-.kind-swatch.steam { background: linear-gradient(135deg, #2e5a43 50%, #8a3a30 50%); }
-.kind-swatch.electric { background: linear-gradient(135deg, #eef1ee 55%, #2f8f6a 55%); border: 1px solid var(--line); }
-.kind-swatch.bullet { background: linear-gradient(135deg, #f6f7f8 55%, #2b5fae 55%); border: 1px solid var(--line); }
 
 /* ───────── 標籤、浮動數字 ───────── */
 .labels { position: absolute; inset: 0; overflow: hidden; }
 .label { position: absolute; left: 0; top: 0; white-space: nowrap; will-change: transform; }
 .town-label { background: rgba(251, 247, 239, 0.94); color: var(--ink); font-weight: 700; font-size: 13px; padding: 3px 9px 4px; border-radius: 9px; box-shadow: 0 3px 10px rgba(0, 0, 0, 0.22); text-align: center; line-height: 1.2; }
 .town-label small { display: block; font-weight: 500; font-size: 10.5px; color: var(--ink-2); }
+.place-label { background: rgba(28, 33, 52, 0.82); color: #f4efe4; font-size: 11px; padding: 2px 8px; border-radius: 7px; }
+.vehicle-label { background: rgba(251, 247, 239, 0.94); color: var(--ink); font-size: 11.5px; font-weight: 700; padding: 2px 8px; border-radius: 7px; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25); }
 .station-label { background: rgba(47, 107, 79, 0.92); color: #fff; font-size: 11px; padding: 2px 8px; border-radius: 7px; }
-.fare { position: absolute; left: 0; top: 0; color: #ffe08a; font-weight: 800; font-size: 15px; text-shadow: 0 1px 0 #6b4a12, 0 0 6px rgba(0, 0, 0, 0.6); animation: fare 1.4s ease-out forwards; }
+.fare { position: absolute; left: 0; top: 0; color: #ffe08a; font-weight: 800; font-size: 13.5px; white-space: nowrap; text-shadow: 0 1px 0 #6b4a12, 0 0 6px rgba(0, 0, 0, 0.6); animation: fare 1.4s ease-out forwards; }
 @keyframes fare { from { opacity: 0; margin-top: 0; } 15% { opacity: 1; } to { opacity: 0; margin-top: -40px; } }
 
 /* ───────── 提示訊息 ───────── */
@@ -217,9 +211,12 @@ button { font: inherit; color: inherit; }
   .stats { padding: 4px 4px 4px 10px; }
   .stat { font-size: 13px; padding-right: 6px; }
   .stat + .stat { padding-left: 6px; }
-  .stat:nth-child(3) { display: none; }
+  .stat:nth-child(2), .stat:nth-child(3) { display: none; }
   .side { top: auto; bottom: 150px; right: 8px; width: min(260px, calc(100vw - 16px)); }
-  .goal-hint { display: none; }
+  .weather > .wx-line, .weather .wx-head { display: none; }
+  .weather { padding: 8px 12px; }
+  .wx-main { margin: 0 0 4px; }
+  .toolbar-sep { display: none; }
   .journal { left: 8px; bottom: auto; top: 62px; width: auto; max-width: calc(100vw - 16px); }
   .journal:not(.collapsed) { width: calc(100vw - 16px); z-index: 4; }
   .side { bottom: 84px; }
@@ -229,8 +226,8 @@ button { font: inherit; color: inherit; }
   .tool { min-width: 0; flex: 1; padding: 7px 2px 6px; }
   .tool kbd { display: none; }
   .tool-label { font-size: 11.5px; }
-  .kinds { width: 100%; overflow-x: auto; }
-  .kind-text small { display: none; }
+  .toolbar { overflow-x: auto; }
+  .tool { min-width: 42px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }

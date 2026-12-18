@@ -100,6 +100,46 @@ export class ShapeBuilder {
     return this;
   }
 
+  /** 併入另一個由 ShapeBuilder 產生的幾何（可先旋轉、平移） */
+  merge(g: BufferGeometry): this {
+    const pos = g.attributes.position.array as Float32Array;
+    const col = g.attributes.color.array as Float32Array;
+    const glow = g.attributes.glow?.array as Float32Array | undefined;
+    for (let i = 0; i < pos.length; i++) this.pos.push(pos[i]);
+    for (let i = 0; i < col.length; i++) this.col.push(col[i]);
+    for (let i = 0; i < pos.length / 3; i++) this.glow.push(glow ? glow[i] : 0);
+    return this;
+  }
+
+  /** 低多邊形球（橢球），用於熱氣球、飛船 */
+  sphere(cx: number, cy: number, cz: number, rx: number, ry: number, rz: number, color: ColorLike, segments = 8, rings = 6, glow = 0): this {
+    const c = toColor(color);
+    const p = (i: number, j: number) => {
+      const th = (j / rings) * Math.PI;
+      const ph = (i / segments) * Math.PI * 2;
+      return new Vector3(cx + Math.sin(th) * Math.cos(ph) * rx, cy + Math.cos(th) * ry, cz + Math.sin(th) * Math.sin(ph) * rz);
+    };
+    const center = new Vector3(cx, cy, cz);
+    // 確保三角形朝外
+    const out = (a: Vector3, b: Vector3, d: Vector3) => {
+      const n = b.clone().sub(a).cross(d.clone().sub(a));
+      const m = a.clone().add(b).add(d).multiplyScalar(1 / 3).sub(center);
+      if (n.dot(m) < 0) this.tri(a, d, b, c, glow);
+      else this.tri(a, b, d, c, glow);
+    };
+    for (let j = 0; j < rings; j++) {
+      for (let i = 0; i < segments; i++) {
+        const a = p(i, j);
+        const b = p(i + 1, j);
+        const d = p(i, j + 1);
+        const e = p(i + 1, j + 1);
+        if (j > 0) out(a, b, e);
+        if (j < rings - 1) out(a, e, d);
+      }
+    }
+    return this;
+  }
+
   build(): BufferGeometry {
     const g = new BufferGeometry();
     g.setAttribute('position', new BufferAttribute(new Float32Array(this.pos), 3));

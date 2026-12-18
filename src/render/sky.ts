@@ -8,9 +8,6 @@ import {
   Color,
   DirectionalLight,
   Group,
-  IcosahedronGeometry,
-  MathUtils,
-  MeshStandardMaterial,
   Mesh,
   Object3D,
   Points,
@@ -129,11 +126,8 @@ export class Lighting {
     this.group.add(this.sun, this.moon, this.ambient, this.target);
   }
 
-  /** dayFraction：0 = 太陽在 +X 經度的正午 */
-  update(dayFraction: number, focus: Vector3, shadowExtent: number): void {
-    const ang = dayFraction * Math.PI * 2;
-    // 季節感：太陽略微偏離赤道
-    const sunDir = new Vector3(Math.cos(ang), 0.28, Math.sin(ang)).normalize();
+  /** sunDir：模擬算出的太陽方向（含季節的赤緯變化） */
+  update(sunDir: Vector3, focus: Vector3, shadowExtent: number): void {
     sunUniform.value.copy(sunDir);
     this.target.position.copy(focus);
     this.sun.position.copy(focus).addScaledVector(sunDir, 40);
@@ -148,45 +142,5 @@ export class Lighting {
       cam.bottom = -ext;
       cam.updateProjectionMatrix();
     }
-  }
-}
-
-/** 遠景才看得到的蓬鬆雲朵，緩慢繞行星球；拉近時淡出不擋視線 */
-export class Clouds {
-  readonly group = new Group();
-  private mat = new MeshStandardMaterial({ color: '#ffffff', roughness: 1, flatShading: true, transparent: true, opacity: 0.9, emissive: new Color('#8899bb'), emissiveIntensity: 0.25 });
-  private axes: Vector3[] = [];
-  private speeds: number[] = [];
-
-  constructor(seed: string) {
-    const rng = createRng(`${seed}:clouds`);
-    const puff = new IcosahedronGeometry(1, 0);
-    for (let i = 0; i < 16; i++) {
-      const cloud = new Group();
-      const n = 3 + Math.floor(rng() * 4);
-      for (let k = 0; k < n; k++) {
-        const m = new Mesh(puff, this.mat);
-        const s = 0.22 + rng() * 0.22;
-        m.scale.set(s * 1.3, s * 0.8, s);
-        m.position.set((k - n / 2) * 0.3 + rng() * 0.12, rng() * 0.1, (rng() - 0.5) * 0.25);
-        cloud.add(m);
-      }
-      const dir = new Vector3(rng() * 2 - 1, (rng() * 2 - 1) * 0.8, rng() * 2 - 1).normalize();
-      const pos = dir.clone().multiplyScalar(PLANET_RADIUS + 1.6 + rng() * 0.5);
-      cloud.position.copy(pos);
-      cloud.quaternion.setFromUnitVectors(new Vector3(0, 1, 0), dir);
-      const holder = new Group();
-      holder.add(cloud);
-      this.group.add(holder);
-      this.axes.push(new Vector3(rng() * 0.4 - 0.2, 1, rng() * 0.4 - 0.2).normalize());
-      this.speeds.push(0.006 + rng() * 0.01);
-    }
-  }
-
-  update(dt: number, zoom: number): void {
-    const fade = 1 - MathUtils.smoothstep(zoom, 0.3, 0.5);
-    this.group.visible = fade > 0.01;
-    this.mat.opacity = 0.9 * fade;
-    this.group.children.forEach((holder, i) => holder.rotateOnWorldAxis(this.axes[i], this.speeds[i] * dt));
   }
 }

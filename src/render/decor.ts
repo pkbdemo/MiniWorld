@@ -2,8 +2,10 @@ import {
   BufferAttribute,
   BufferGeometry,
   Color,
+  DoubleSide,
   Group,
   IcosahedronGeometry,
+  InstancedBufferAttribute,
   InstancedMesh,
   Matrix4,
   Mesh,
@@ -16,12 +18,19 @@ import type { World } from '../sim/world';
 import { townTier } from '../sim/types';
 import { PLANET_RADIUS, TILE_INSET } from '../world/constants';
 import { samplePiece, tilePieces } from '../world/rail';
-import { createGlowMaterial } from './materials';
+import { createGlowMaterial, surfaceMaterial } from './materials';
 import { AUTUMN_COLORS, LEAF_COLORS, PINE_COLORS, ROOF_COLORS, TOWER_COLORS, WALL_COLORS } from './palette';
 import { tileSurfaceHeight } from './planet';
 import { ShapeBuilder, surfaceQuaternion } from './util';
 
 const _fwd = new Vector3();
+
+/** 為 instanced 幾何設定每個實例所在的地塊（讀取天氣用） */
+function setTiles(mesh: InstancedMesh, tiles: number[]): void {
+  const arr = new Float32Array(Math.max(1, tiles.length));
+  arr.set(tiles);
+  mesh.geometry.setAttribute('aTile', new InstancedBufferAttribute(arr, 1));
+}
 const _s = new Vector3();
 const _m = new Matrix4();
 
@@ -50,7 +59,7 @@ export class TreeLayer {
   private trunkGeo = trunkGeometry();
   private roundGeo = roundCanopy();
   private pineGeo = pineCanopy();
-  private mat = new MeshStandardMaterial({ vertexColors: true, roughness: 0.9, flatShading: true });
+  private mat = surfaceMaterial({ roughness: 0.9, flatShading: true }, { snow: true, sway: 1.5 });
 
   constructor(private world: World) {}
 
@@ -58,10 +67,11 @@ export class TreeLayer {
     for (const c of [...this.group.children]) {
       this.group.remove(c);
       (c as InstancedMesh).dispose();
+      (c as InstancedMesh).geometry.dispose();
     }
     const w = this.world;
     const tiles = w.sphere.tiles;
-    type T = { pos: Vector3; q: Quaternion; s: number; pine: boolean; color: Color };
+    type T = { pos: Vector3; q: Quaternion; s: number; pine: boolean; color: Color; tile: number };
     const list: T[] = [];
     for (let i = 0; i < tiles.length; i++) {
       const count = w.trees[i];
@@ -88,14 +98,14 @@ export class TreeLayer {
         const palette = pine ? PINE_COLORS : autumn && hash01(i, k, 6) < 0.6 ? AUTUMN_COLORS : LEAF_COLORS;
         const color = palette[Math.floor(hash01(i, k, 7) * palette.length) % palette.length];
         _fwd.set(hash01(i, k, 8) - 0.5, hash01(i, k, 9) - 0.5, hash01(i, k, 10) - 0.5);
-        list.push({ pos: p, q: surfaceQuaternion(p, _fwd, new Quaternion()), s: 0.8 + hash01(i, k, 11) * 0.5, pine, color });
+        list.push({ pos: p, q: surfaceQuaternion(p, _fwd, new Quaternion()), s: 0.8 + hash01(i, k, 11) * 0.5, pine, color, tile: i });
       }
     }
-    const trunks = new InstancedMesh(this.trunkGeo, this.mat, Math.max(1, list.length));
+    const trunks = new InstancedMesh(this.trunkGeo.clone(), this.mat, Math.max(1, list.length));
     const pines = list.filter((t) => t.pine);
     const rounds = list.filter((t) => !t.pine);
-    const pineMesh = new InstancedMesh(this.pineGeo, this.mat, Math.max(1, pines.length));
-    const roundMesh = new InstancedMesh(this.roundGeo, this.mat, Math.max(1, rounds.length));
+    const pineMesh = new InstancedMesh(this.pineGeo.clone(), this.mat, Math.max(1, pines.length));
+    const roundMesh = new InstancedMesh(this.roundGeo.clone(), this.mat, Math.max(1, rounds.length));
     const trunkColor = new Color('#7a5236');
     list.forEach((t, idx) => {
       _s.setScalar(t.s);
@@ -116,6 +126,9 @@ export class TreeLayer {
     trunks.count = list.length;
     pineMesh.count = pines.length;
     roundMesh.count = rounds.length;
+    setTiles(trunks, list.map((t) => t.tile));
+    setTiles(pineMesh, pines.map((t) => t.tile));
+    setTiles(roundMesh, rounds.map((t) => t.tile));
     for (const m of [trunks, pineMesh, roundMesh]) {
       m.castShadow = true;
       m.receiveShadow = true;
@@ -265,7 +278,7 @@ export class BuildingLayer {
   readonly group = new Group();
   private geos = Object.fromEntries(BUILDING_TYPES.map((t) => [t, buildingGeometry(t)])) as Record<BuildingType, { body: BufferGeometry; roof: BufferGeometry }>;
   private bodyMat = createGlowMaterial({ roughness: 0.8 });
-  private roofMat = new MeshStandardMaterial({ vertexColors: true, roughness: 0.75, flatShading: true });
+  private roofMat = surfaceMaterial({ roughness: 0.75, flatShading: true }, { snow: true, wet: true });
 
   constructor(private world: World) {}
 
@@ -273,10 +286,11 @@ export class BuildingLayer {
     for (const c of [...this.group.children]) {
       this.group.remove(c);
       (c as InstancedMesh).dispose();
+      (c as InstancedMesh).geometry.dispose();
     }
     const w = this.world;
     const tiles = w.sphere.tiles;
-    type B = { type: BuildingType; m: Matrix4; wall: Color; roof: Color };
+    type B = { type: BuildingType; m: Matrix4; wall: Color; roof: Color; tile: number };
     const list: B[] = [];
     for (const town of w.towns) {
       const tier = townTier(town.pop);
@@ -309,6 +323,7 @@ export class BuildingLayer {
             m: new Matrix4().compose(p, q, _s.set(scale, scale * (0.9 + hash01(tileId, slot, 44) * 0.3), scale)),
             wall: wallPalette[Math.floor(hash01(tileId, slot, 45) * wallPalette.length) % wallPalette.length],
             roof: ROOF_COLORS[Math.floor(hash01(tileId, slot, 46) * ROOF_COLORS.length) % ROOF_COLORS.length],
+            tile: tileId,
           });
         }
       });
@@ -317,7 +332,8 @@ export class BuildingLayer {
       const items = list.filter((b) => b.type === type);
       if (items.length === 0) continue;
       const body = new InstancedMesh(this.geos[type].body, this.bodyMat, items.length);
-      const roof = new InstancedMesh(this.geos[type].roof, this.roofMat, items.length);
+      const roof = new InstancedMesh(this.geos[type].roof.clone(), this.roofMat, items.length);
+      setTiles(roof, items.map((b) => b.tile));
       items.forEach((b, i) => {
         body.setMatrixAt(i, b.m);
         roof.setMatrixAt(i, b.m);
@@ -383,5 +399,86 @@ export class StationLayer {
       mesh.userData.station = st.tile;
       this.group.add(mesh);
     }
+  }
+}
+
+// ───────────────────────── 草叢 ─────────────────────────
+
+function grassTuft(): BufferGeometry {
+  const b = new ShapeBuilder();
+  const white = new Color(1, 1, 1);
+  const blades = 5;
+  for (let i = 0; i < blades; i++) {
+    const a = (i / blades) * Math.PI * 2 + 0.4;
+    const ox = Math.cos(a) * 0.006;
+    const oz = Math.sin(a) * 0.006;
+    const h = 0.03 + (i % 2) * 0.012;
+    const lean = 0.008;
+    const w = 0.0045;
+    const sx = -Math.sin(a) * w;
+    const sz = Math.cos(a) * w;
+    b.tri(new Vector3(ox - sx, 0, oz - sz), new Vector3(ox + sx, 0, oz + sz), new Vector3(ox + Math.cos(a) * lean, h, oz + Math.sin(a) * lean), white);
+  }
+  return b.build();
+}
+
+const GRASS_COLORS = ['#7fb556', '#8cc15e', '#6ea84d', '#9cc768', '#79ad52'].map((c) => new Color(c));
+const DRY_GRASS = ['#c2b866', '#b5ae5e', '#cdbf78'].map((c) => new Color(c));
+
+/** 草原上的草叢：風吹過時整片起伏，積雪時被埋住 */
+export class GrassLayer {
+  readonly group = new Group();
+  private geo = grassTuft();
+  private mat = surfaceMaterial({ roughness: 0.95, side: DoubleSide }, { sway: 9, wave: true, bury: true });
+
+  constructor(private world: World) {}
+
+  rebuild(): void {
+    for (const c of [...this.group.children]) {
+      this.group.remove(c);
+      (c as InstancedMesh).dispose();
+      (c as InstancedMesh).geometry.dispose();
+    }
+    const w = this.world;
+    const tiles = w.sphere.tiles;
+    const items: { m: Matrix4; c: Color; tile: number }[] = [];
+    for (let i = 0; i < tiles.length; i++) {
+      const terr = w.terrain[i];
+      if (terr.level < 0 || terr.level > 3) continue;
+      if (w.tileTown[i] >= 0 || w.net.hasTrack(i) || w.reserved[i] || w.canal[i]) continue;
+      const count = terr.biome === 'grass' ? 15 : terr.biome === 'tundra' ? 6 : terr.biome === 'forest' ? 5 : terr.biome === 'beach' ? 3 : 0;
+      if (count === 0) continue;
+      const tile = tiles[i];
+      const r = PLANET_RADIUS + tileSurfaceHeight(terr);
+      const dry = terr.biome === 'beach' || terr.moisture < 0.38;
+      const palette = dry ? DRY_GRASS : GRASS_COLORS;
+      for (let k = 0; k < count; k++) {
+        const n = tile.corners.length;
+        const ck = Math.floor(hash01(i, k, 81) * n) % n;
+        let u = hash01(i, k, 82);
+        let v = hash01(i, k, 83);
+        if (u + v > 1) {
+          u = 1 - u;
+          v = 1 - v;
+        }
+        const a = tile.corners[ck].clone().sub(tile.center).multiplyScalar(TILE_INSET * 0.9);
+        const b = tile.corners[(ck + 1) % n].clone().sub(tile.center).multiplyScalar(TILE_INSET * 0.9);
+        const p = tile.center.clone().addScaledVector(a, u).addScaledVector(b, v).normalize().multiplyScalar(r);
+        _fwd.set(hash01(i, k, 84) - 0.5, hash01(i, k, 85) - 0.5, hash01(i, k, 86) - 0.5);
+        const q = surfaceQuaternion(p, _fwd, new Quaternion());
+        const sc = 0.8 + hash01(i, k, 87) * 0.6;
+        items.push({ m: new Matrix4().compose(p, q, _s.set(sc, sc * (0.8 + hash01(i, k, 88) * 0.5), sc)), c: palette[Math.floor(hash01(i, k, 89) * palette.length) % palette.length], tile: i });
+      }
+    }
+    const mesh = new InstancedMesh(this.geo.clone(), this.mat, Math.max(1, items.length));
+    items.forEach((it, idx) => {
+      mesh.setMatrixAt(idx, it.m);
+      mesh.setColorAt(idx, it.c);
+    });
+    mesh.count = items.length;
+    setTiles(mesh, items.map((it) => it.tile));
+    mesh.receiveShadow = true;
+    mesh.computeBoundingSphere();
+    this.group.add(mesh);
   }
 }

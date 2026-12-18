@@ -1,47 +1,57 @@
-import { GOALS } from '../sim/goals';
-import { TRAIN_KINDS, TRAIN_SPECS, type LogEntry, type LogTone, type TrainKind } from '../sim/types';
+import type { LogEntry, LogTone } from '../sim/types';
 import type { World } from '../sim/world';
 import { fmt, h, icon } from './dom';
 import { ICONS } from './icons';
 
-export type Tool = 'observe' | 'track' | 'station' | 'train' | 'trees' | 'demolish';
+/** 可以跟拍或飛往的觀察對象 */
+export type Watch = 'train' | 'plane' | 'balloon' | 'airship' | 'ship' | 'windmill' | 'waterwheel' | 'factory';
 
-export const TOOLS: { id: Tool; label: string; key: string; desc: string }[] = [
-  { id: 'observe', label: '觀察', key: '1', desc: '拖曳旋轉星球、滾輪縮放，點選城鎮、車站或列車查看資訊' },
-  { id: 'track', label: '鋪軌', key: '2', desc: '點起點、再點終點，會自動避開急彎、架橋、挖隧道' },
-  { id: 'station', label: '車站', key: '3', desc: '點在鐵軌上；兩格內的城鎮會有旅客上門' },
-  { id: 'train', label: '列車', key: '4', desc: '點一座車站發車，列車會輪流前往所有連通的車站' },
-  { id: 'trees', label: '植樹', key: '5', desc: '在空地種下一片小樹林' },
-  { id: 'demolish', label: '拆除', key: '6', desc: '先拆車站、再拆鐵軌，退回一半費用' },
+export const WATCHES: { id: Watch; label: string; key: string; icon: keyof typeof ICONS; desc: string }[] = [
+  { id: 'train', label: '列車', key: '1', icon: 'train', desc: '跟拍列車，看它在車站間往返' },
+  { id: 'plane', label: '飛機', key: '2', icon: 'plane', desc: '跟拍客機：滑行、起飛、巡航、進場降落' },
+  { id: 'balloon', label: '熱氣球', key: '3', icon: 'balloon', desc: '跟著熱氣球隨風飄移' },
+  { id: 'airship', label: '飛船', key: '4', icon: 'airship', desc: '跟著飛船在城市之間低空巡航' },
+  { id: 'ship', label: '船隻', key: '5', icon: 'ship', desc: '跟拍渡輪、貨輪與帆船沿海岸、穿運河進出港口' },
+  { id: 'windmill', label: '風車', key: '6', icon: 'windmill', desc: '飛往風車與風力發電機：轉速隨風速變化' },
+  { id: 'waterwheel', label: '水車', key: '7', icon: 'waterwheel', desc: '飛往水車：下雨後水量變大、轉得更快' },
+  { id: 'factory', label: '工廠', key: '8', icon: 'factory', desc: '飛往工廠：白天、城鎮熱鬧時煙囪冒煙更多，煙隨風飄' },
 ];
 
+export interface WeatherReadout {
+  place: string;
+  condition: string;
+  icon: keyof typeof ICONS;
+  temp: string;
+  wind: string;
+  extra: string;
+  season: string;
+  clock: string;
+}
+
 export interface HudHandlers {
-  onTool(tool: Tool): void;
+  onWatch(watch: Watch): void;
   onSpeed(speed: number): void;
-  onTrainKind(kind: TrainKind): void;
   onNewPlanet(seed: string | null): void;
   onExport(): void;
   onImport(file: File): void;
   onToggleSound(): boolean;
   onToggleTiltShift(): boolean;
   onShare(): void;
-  onFocusGoal(): void;
+  onFocusSite(): void;
   onUiSound(): void;
 }
 
 export class Hud {
   readonly root: HTMLElement;
   readonly labels: HTMLElement;
-  private toolButtons = new Map<Tool, HTMLButtonElement>();
+  private watchButtons = new Map<Watch, HTMLButtonElement>();
   private speedButtons: HTMLButtonElement[] = [];
-  private kindButtons = new Map<TrainKind, HTMLButtonElement>();
   private el: Record<string, HTMLElement> = {};
   private journalList!: HTMLElement;
   private journalOpen = true;
   private menuOpen = false;
   private lastStats = '';
-  private lastGoal = '';
-  private kinds!: HTMLElement;
+  private lastWeather = '';
 
   constructor(root: HTMLElement, private handlers: HudHandlers) {
     this.root = root;
@@ -75,16 +85,19 @@ export class Hud {
       speedGroup
     );
 
-    this.el.money = h('b', {});
-    this.el.pop = h('b', {});
-    this.el.trains = h('b', {});
+    const stat = (key: string, ic: string, title: string) => {
+      this.el[key] = h('b', {});
+      return h('div', { class: 'stat', title }, icon(ic), this.el[key]);
+    };
     const menuBtn = h('button', { class: 'icon-btn', title: '選單', 'aria-label': '選單', onclick: () => this.toggleMenu() }, icon(ICONS.menu));
     const stats = h(
       'div',
       { class: 'card stats' },
-      h('div', { class: 'stat', title: '資金' }, icon(ICONS.money), this.el.money),
-      h('div', { class: 'stat', title: '星球總人口' }, icon(ICONS.people), this.el.pop),
-      h('div', { class: 'stat', title: '營運中的列車' }, icon(ICONS.train), this.el.trains),
+      stat('pop', ICONS.people, '星球總人口'),
+      stat('stations', ICONS.station, '車站'),
+      stat('trains', ICONS.train, '營運中的列車'),
+      stat('air', ICONS.plane, '空中交通（飛機、熱氣球、飛船）'),
+      stat('ships', ICONS.ship, '船隻'),
       menuBtn
     );
     this.el.menu = this.buildMenu();
@@ -153,20 +166,25 @@ export class Hud {
   }
 
   private buildSide(): HTMLElement {
-    this.el.goalTitle = h('div', { class: 'goal-title' });
-    this.el.goalHint = h('div', { class: 'goal-hint' });
-    this.el.goalMeta = h('div', { class: 'goal-meta' });
-    const goal = h(
+    this.el.wxIcon = h('span', { class: 'wx-icon' });
+    this.el.wxPlace = h('div', { class: 'wx-place' });
+    this.el.wxCond = h('div', { class: 'wx-cond' });
+    this.el.wxTemp = h('div', { class: 'wx-temp' });
+    this.el.wxWind = h('div', { class: 'wx-line' });
+    this.el.wxExtra = h('div', { class: 'wx-line' });
+    this.el.wxSeason = h('span', { class: 'chip' });
+    this.el.wxClock = h('span', { class: 'chip mono' });
+    const weather = h(
       'div',
-      { class: 'card goal', role: 'button', tabindex: 0, title: '目前任務', onclick: () => this.handlers.onFocusGoal() },
-      h('div', { class: 'goal-head' }, icon(ICONS.flag), h('span', {}, '任務')),
-      this.el.goalTitle,
-      this.el.goalHint,
-      this.el.goalMeta
+      { class: 'card weather', 'aria-live': 'off' },
+      h('div', { class: 'wx-head' }, h('span', {}, '畫面中央的天氣'), h('span', { class: 'wx-chips' }, this.el.wxSeason, this.el.wxClock)),
+      h('div', { class: 'wx-main' }, this.el.wxIcon, h('div', { class: 'wx-text' }, this.el.wxPlace, this.el.wxCond), this.el.wxTemp),
+      h('div', { class: 'wx-row' }, icon(ICONS.wind), this.el.wxWind),
+      this.el.wxExtra
     );
-    this.el.goal = goal;
+    this.el.site = h('button', { class: 'card site hidden', title: '飛往施工現場', onclick: () => this.handlers.onFocusSite() });
     this.el.inspector = h('div', { class: 'card inspector hidden', 'aria-live': 'polite' });
-    return h('div', { class: 'side' }, goal, this.el.inspector);
+    return h('div', { class: 'side' }, weather, this.el.site, this.el.inspector);
   }
 
   private buildJournal(): HTMLElement {
@@ -186,58 +204,35 @@ export class Hud {
   }
 
   private buildBottom(): HTMLElement {
-    const bar = h('div', { class: 'toolbar', role: 'toolbar', 'aria-label': '工具' });
-    for (const t of TOOLS) {
+    const bar = h('div', { class: 'toolbar', role: 'toolbar', 'aria-label': '觀察對象' });
+    WATCHES.forEach((t, i) => {
+      if (i === 5) bar.append(h('span', { class: 'toolbar-sep' }));
       const b = h(
         'button',
-        { class: 'tool', title: `${t.label}（${t.key}）— ${t.desc}`, 'aria-label': t.label, onclick: () => this.handlers.onTool(t.id) },
-        icon(ICONS[t.id]),
+        { class: 'tool', title: `${t.label}（${t.key}）— ${t.desc}`, 'aria-label': t.label, onclick: () => this.handlers.onWatch(t.id) },
+        icon(ICONS[t.icon]),
         h('span', { class: 'tool-label' }, t.label),
         h('kbd', {}, t.key)
       );
-      this.toolButtons.set(t.id, b);
+      this.watchButtons.set(t.id, b);
       bar.append(b);
-    }
-    this.kinds = h('div', { class: 'kinds hidden' });
-    for (const k of TRAIN_KINDS) {
-      const spec = TRAIN_SPECS[k];
-      const b = h(
-        'button',
-        { class: 'kind', onclick: () => this.handlers.onTrainKind(k) },
-        h('span', { class: `kind-swatch ${k}` }),
-        h('span', { class: 'kind-text' }, h('b', {}, spec.label), h('small', {}, `$${fmt(spec.cost)} · 載客 ${spec.capacity}`)),
-        h('span', { class: 'kind-lock' })
-      );
-      b.title = spec.desc;
-      this.kindButtons.set(k, b);
-      this.kinds.append(b);
-    }
+    });
     this.el.hint = h('div', { class: 'hint hidden', role: 'status' });
     this.el.follow = h('div', { class: 'follow hidden' });
-    return h('div', { class: 'bottom' }, this.el.follow, this.el.hint, this.kinds, bar);
+    return h('div', { class: 'bottom' }, this.el.follow, this.el.hint, bar);
   }
 
   // ───────────── 狀態更新 ─────────────
 
-  setTool(tool: Tool): void {
-    for (const [id, b] of this.toolButtons) {
-      b.classList.toggle('active', id === tool);
-      b.setAttribute('aria-pressed', String(id === tool));
+  setWatch(watch: Watch | null): void {
+    for (const [id, b] of this.watchButtons) {
+      b.classList.toggle('active', id === watch);
+      b.setAttribute('aria-pressed', String(id === watch));
     }
-    this.kinds.classList.toggle('hidden', tool !== 'train');
   }
 
   setSpeed(speed: number): void {
     for (const b of this.speedButtons) b.classList.toggle('active', Number(b.dataset.speed) === speed);
-  }
-
-  setTrainKind(kind: TrainKind, world: World): void {
-    for (const [k, b] of this.kindButtons) {
-      b.classList.toggle('active', k === kind);
-      const unlocked = world.isTrainUnlocked(k);
-      b.classList.toggle('locked', !unlocked);
-      (b.querySelector('.kind-lock') as HTMLElement).textContent = unlocked ? '' : `載客 ${fmt(TRAIN_SPECS[k].unlockPassengers)} 人次解鎖`;
-    }
   }
 
   setHint(text: string | null, tone: 'info' | 'ok' | 'bad' = 'info'): void {
@@ -251,7 +246,7 @@ export class Hud {
     el.textContent = text;
   }
 
-  setFollow(text: string | null, onExit?: () => void): void {
+  setFollow(text: string | null, onNext?: () => void, onExit?: () => void): void {
     const el = this.el.follow;
     el.innerHTML = '';
     if (!text) {
@@ -259,36 +254,57 @@ export class Hud {
       return;
     }
     el.classList.remove('hidden');
-    el.append(icon(ICONS.camera), h('span', {}, text), h('button', { class: 'pill', onclick: () => onExit?.() }, '結束跟拍 Esc'));
+    el.append(icon(ICONS.camera), h('span', {}, text));
+    if (onNext) el.append(h('button', { class: 'pill', onclick: () => onNext() }, '下一個 F'));
+    el.append(h('button', { class: 'pill', onclick: () => onExit?.() }, '結束 Esc'));
   }
 
   update(world: World): void {
-    const key = `${Math.floor(world.money)}|${world.population}|${world.trains.length}|${world.day}|${world.seed}`;
+    let air = 0;
+    let ships = 0;
+    for (const v of world.traffic.vehicles) {
+      if (v.kind === 'ship') ships++;
+      else air++;
+    }
+    const key = `${world.population}|${world.stations.size}|${world.trains.length}|${air}|${ships}|${world.day}|${world.seed}`;
     if (key !== this.lastStats) {
       this.lastStats = key;
-      this.el.money.textContent = `$${fmt(world.money)}`;
       this.el.pop.textContent = fmt(world.population);
+      this.el.stations.textContent = String(world.stations.size);
       this.el.trains.textContent = String(world.trains.length);
+      this.el.air.textContent = String(air);
+      this.el.ships.textContent = String(ships);
       this.el.day.textContent = `第 ${world.day} 天`;
       this.el.seed.textContent = world.seed;
     }
-    const g = world.currentGoal();
-    const gk = g ? `${g.id}|${world.goalsDone.size}` : 'done';
-    if (gk !== this.lastGoal) {
-      this.lastGoal = gk;
-      if (g) {
-        this.el.goalTitle.textContent = g.title;
-        this.el.goalHint.textContent = g.hint;
-        this.el.goalMeta.textContent = `${world.goalsDone.size + 1} / ${GOALS.length} · 獎勵 $${fmt(g.reward)}`;
-      } else {
-        this.el.goalTitle.textContent = '所有任務完成！';
-        this.el.goalHint.textContent = '這顆星球已經是繁華的鐵道之星。試試看新的星球，或繼續擴建。';
-        this.el.goalMeta.textContent = `${GOALS.length} / ${GOALS.length}`;
+    const c = world.planner.construction;
+    const site = this.el.site;
+    if (c && c.index < c.links.length) {
+      site.classList.remove('hidden');
+      const pct = Math.round((c.index / Math.max(1, c.links.length)) * 100);
+      const text = `施工中：${c.label} · ${pct}%`;
+      if (site.dataset.text !== text) {
+        site.dataset.text = text;
+        site.innerHTML = '';
+        site.append(icon(ICONS.target), h('span', {}, text));
       }
-      this.el.goal.classList.remove('pulse');
-      void this.el.goal.offsetWidth;
-      this.el.goal.classList.add('pulse');
-    }
+    } else site.classList.add('hidden');
+  }
+
+  setWeather(r: WeatherReadout): void {
+    const key = JSON.stringify(r);
+    if (key === this.lastWeather) return;
+    this.lastWeather = key;
+    this.el.wxIcon.innerHTML = '';
+    this.el.wxIcon.append(icon(ICONS[r.icon]));
+    this.el.wxPlace.textContent = r.place;
+    this.el.wxCond.textContent = r.condition;
+    this.el.wxTemp.textContent = r.temp;
+    this.el.wxWind.textContent = r.wind;
+    this.el.wxExtra.textContent = r.extra;
+    this.el.wxExtra.classList.toggle('hidden', !r.extra);
+    this.el.wxSeason.textContent = r.season;
+    this.el.wxClock.textContent = r.clock;
   }
 
   setJournal(entries: LogEntry[]): void {
@@ -321,7 +337,7 @@ export class Hud {
     el.classList.remove('hidden');
     el.append(
       h('div', { class: 'insp-head' }, h('div', {}, h('div', { class: 'insp-title' }, title), h('div', { class: 'insp-sub' }, subtitle)), h('button', { class: 'icon-btn small', 'aria-label': '關閉', onclick: onClose }, icon(ICONS.close))),
-      h('dl', { class: 'insp-rows' }, ...rows.flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),
+      h('dl', { class: 'insp-rows' }, ...rows.flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]))
     );
     if (actions.length) el.append(h('div', { class: 'insp-actions' }, ...actions.map((a) => h('button', { class: `btn ${a.tone ?? ''}`, onclick: a.onClick }, a.label))));
   }
@@ -356,17 +372,31 @@ export class Hud {
       'div',
       { class: 'modal card welcome', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'welcome-title' },
       h('div', { class: 'welcome-logo', html: LOGO }),
-      h('h1', { id: 'welcome-title' }, 'MiniWorld 微縮鐵道星球'),
-      h('p', { class: 'lead' }, '一顆掌心大小的星球上，散落著十幾座安靜的小村落。鋪一條鐵軌、蓋兩座車站、派出第一班小火車——村落會因為鐵路而慢慢長成城市。'),
+      h('h1', { id: 'welcome-title' }, 'MiniWorld 微縮星球觀測站'),
+      h('p', { class: 'lead' }, '一顆掌心大小的星球自己運轉著：鐵道公司一格一格鋪設新路線，村落因為鐵路長成城市，雲層隨風飄過，雨雪改變地貌，飛機、熱氣球與船隻往來穿梭。你只需要靜靜觀察。'),
       h(
         'ol',
         { class: 'steps' },
-        h('li', {}, h('b', {}, '鋪軌'), '：點起點、再點終點，路線會自動避開急彎，遇海架橋、遇山挖隧道。'),
-        h('li', {}, h('b', {}, '車站'), '：蓋在鐵軌上，兩格內的城鎮才會有旅客。'),
-        h('li', {}, h('b', {}, '列車'), '：點一座車站發車，列車會在所有連通的車站間輪流往返、賺取車資。')
+        h('li', {}, h('b', {}, '縮放觀察'), '：拉近能看到草地與樹梢隨風擺動、積雪覆蓋屋頂、雨點在水面激起漣漪。'),
+        h('li', {}, h('b', {}, '跟拍'), '：下方按鈕（或數字鍵 1–5）會跟著列車、飛機、熱氣球、飛船或船隻移動。'),
+        h('li', {}, h('b', {}, '設施'), '：按 6–8 飛往風車、水車、工廠，看看它們的轉速與煙量怎麼隨風、隨雨改變。')
       ),
-      h('p', { class: 'muted' }, '拖曳旋轉星球，滾輪或雙指縮放。沒有失敗、沒有時間壓力，慢慢玩就好。'),
-      h('div', { class: 'modal-actions' }, h('button', { class: 'btn primary', onclick: () => { close(); onStart(); } }, '開始建設'))
+      h('p', { class: 'muted' }, '每顆星球的鐵路、航線與天氣都是隨機生成的。點選任何東西都能看到它的即時狀態。'),
+      h(
+        'div',
+        { class: 'modal-actions' },
+        h(
+          'button',
+          {
+            class: 'btn primary',
+            onclick: () => {
+              close();
+              onStart();
+            },
+          },
+          '開始觀察'
+        )
+      )
     );
     close = this.modal(card, false);
   }
@@ -385,18 +415,20 @@ export class Hud {
         row('右鍵拖曳 / Q E', '轉動視角方向'),
         row('滾輪 / 雙指 / + -', '縮放（拉近會出現移軸景深）'),
         row('WASD / 方向鍵', '移動視角'),
-        row('1 – 6', '切換工具'),
+        row('1 – 5', '跟拍列車、飛機、熱氣球、飛船、船隻'),
+        row('6 – 8', '飛往風車、水車、工廠'),
+        row('F', '跟拍同類的下一個'),
         row('空白鍵', '暫停 / 繼續'),
-        row('F', '跟拍下一列火車'),
-        row('Esc / 右鍵', '取消目前操作')
+        row('Esc', '結束跟拍、關閉面板')
       ),
-      h('h3', {}, '小訣竅'),
+      h('h3', {}, '值得留意的變化'),
       h(
         'ul',
         { class: 'tips' },
-        h('li', {}, '有列車停靠的城鎮每天成長，旅客越多長得越快；人口 800 成為「鎮」、2,600 成為「市」。'),
-        h('li', {}, '車資依旅程長度計算，長途路線比較賺錢。'),
-        h('li', {}, '鐵軌不能急轉彎。分岔時，列車只會走平順的方向。'),
+        h('li', {}, '風向袋、帆船的帆、煙囪的煙、草地與樹梢都朝同一個下風方向擺動。'),
+        h('li', {}, '寒冷地區下雪會慢慢積雪，天氣回暖後積雪會融化；季節每 2 天輪替一次，南北半球相反。'),
+        h('li', {}, '風車轉速跟著風級變化，風力發電機有切入風速；水車在雨後轉得更快。'),
+        h('li', {}, '城鎮人口增加後會建機場、增設風力發電機與工廠；鐵道公司也會汰換舊型蒸汽機車。'),
         h('li', {}, '進度會自動存在這個瀏覽器裡。')
       ),
       h('div', { class: 'modal-actions' }, h('button', { class: 'btn primary', onclick: () => close() }, '知道了'))
@@ -411,13 +443,23 @@ export class Hud {
       'div',
       { class: 'modal card', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'np-title' },
       h('h2', { id: 'np-title' }, '前往新星球'),
-      h('p', { class: 'muted' }, '目前星球的進度會被取代（可以先從選單匯出存檔）。輸入朋友分享的種子，就能得到同一顆星球。'),
+      h('p', { class: 'muted' }, '目前星球的觀測紀錄會被取代（可以先從選單匯出存檔）。輸入朋友分享的種子，就能得到同一顆星球。'),
       input,
       h(
         'div',
         { class: 'modal-actions' },
         h('button', { class: 'btn', onclick: () => close() }, '取消'),
-        h('button', { class: 'btn primary', onclick: () => { close(); this.handlers.onNewPlanet(input.value.trim() || null); } }, '出發')
+        h(
+          'button',
+          {
+            class: 'btn primary',
+            onclick: () => {
+              close();
+              this.handlers.onNewPlanet(input.value.trim() || null);
+            },
+          },
+          '出發'
+        )
       )
     );
     close = this.modal(card);

@@ -1,6 +1,6 @@
 import { World, type SaveData } from './sim/world';
 
-const KEY = 'miniworld.save.v2';
+const KEY = 'miniworld.save.v3';
 
 export function loadSaved(): World | null {
   try {

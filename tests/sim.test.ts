@@ -1,150 +1,176 @@
 import { describe, expect, it } from 'vitest';
-import { planTrack } from '../src/sim/pathfind';
+import { Vector3 } from 'three';
+import { DAY_SECONDS } from '../src/sim/types';
+import { Plane, Ship } from '../src/sim/traffic';
+import { FREEZING } from '../src/sim/weather';
 import { World } from '../src/sim/world';
 import { CENTER, tilePieces } from '../src/world/rail';
+import { nearestTile } from '../src/world/hexsphere';
 
-function freeNeighbor(w: World, town: number): number {
-  const t = w.towns[town];
-  for (const tile of t.tiles) {
-    for (const nb of w.sphere.tiles[tile].neighbors) {
-      if (w.tileTown[nb] < 0 && w.geo.kind(nb) === 'ground') return nb;
-    }
+function run(w: World, seconds: number, step = 1 / 20, each?: () => void): void {
+  for (let t = 0; t < seconds; t += step) {
+    w.tick(step);
+    each?.();
   }
-  throw new Error('no free tile');
 }
 
-/** 找一對能用鐵軌相連的城鎮，回傳鋪好軌道的起終點 */
-function connectTwoTowns(w: World): [number, number] {
-  for (let a = 0; a < w.towns.length; a++) {
-    for (let b = a + 1; b < w.towns.length; b++) {
-      const s = freeNeighbor(w, a);
-      const e = freeNeighbor(w, b);
-      const plan = planTrack(w.geo, w.net, s, e, w.isTrackBlocked);
-      if (plan && plan.cost < 900 && plan.tiles.length > 6) {
-        expect(w.buildTrack(plan).ok).toBe(true);
-        return [s, e];
-      }
-    }
-  }
-  throw new Error('no connectable towns');
-}
-
-describe('World', () => {
-  it('同一個種子產生相同的星球', () => {
+describe('自動經營的星球', () => {
+  it('同一個種子產生相同的星球與初始路網', () => {
     const a = World.create('TEST01');
     const b = World.create('TEST01');
     expect(a.towns.map((t) => t.name)).toEqual(b.towns.map((t) => t.name));
-    expect(a.terrain.map((t) => t.level)).toEqual(b.terrain.map((t) => t.level));
+    expect(a.net.edges()).toEqual(b.net.edges());
+    expect([...a.stations.keys()]).toEqual([...b.stations.keys()]);
     expect(a.towns.length).toBeGreaterThanOrEqual(8);
   });
 
-  it('自動尋路的軌道沒有急轉彎', () => {
+  it('開場就有路網、車站與列車，之後鐵道公司會自己延伸路線', () => {
+    const w = World.create('RAIL42');
+    expect(w.stations.size).toBeGreaterThanOrEqual(3);
+    expect(w.trains.length).toBeGreaterThanOrEqual(1);
+    const stations0 = w.stations.size;
+    const edges0 = w.net.edges().length;
+    run(w, DAY_SECONDS * 3, 0.1);
+    expect(w.net.edges().length).toBeGreaterThan(edges0);
+    expect(w.stations.size).toBeGreaterThan(stations0);
+    expect(w.log.some((e) => e.text.includes('通車'))).toBe(true);
+  });
+
+  it('自動鋪設的軌道沒有急轉彎', () => {
     const w = World.create('CURVE1');
-    connectTwoTowns(w);
+    run(w, DAY_SECONDS * 2, 0.1);
     for (const tile of w.net.tiles()) {
       const pieces = tilePieces(w.geo, w.net, tile);
       const deadEnds = pieces.filter(([, b]) => b === CENTER).length;
-      // 路線中途的地塊都應該能平順通過
       if (w.net.connections(tile).length === 2) expect(deadEnds).toBe(0);
     }
   });
 
-  it('列車在兩站之間往返、載客並賺錢，車廂不會瞬移', () => {
+  it('列車在車站之間往返載客，車廂不會瞬移', () => {
     const w = World.create('RAIL42');
-    const [s, e] = connectTwoTowns(w);
-    expect(w.buildStation(s).ok).toBe(true);
-    expect(w.buildStation(e).ok).toBe(true);
     for (const st of w.stations.values()) st.waiting = 30;
-    expect(w.buyTrain(s, 'steam').ok).toBe(true);
-    const train = w.trains[0];
-    const moneyAfterBuild = w.money;
-    let prev = train.poses.map((p) => p.position.clone());
+    const visited = new Map<number, Set<number>>();
     let maxJump = 0;
-    const visited = new Set<number>();
-    for (let i = 0; i < 60 * 240; i++) {
-      w.tick(1 / 60);
-      train.poses.forEach((p, k) => {
-        maxJump = Math.max(maxJump, p.position.distanceTo(prev[k]));
-      });
-      prev = train.poses.map((p) => p.position.clone());
-      if (train.state === 'dwell' && train.station !== null) visited.add(train.station);
-    }
-    expect(visited.has(s) && visited.has(e)).toBe(true);
+    let prev = new Map(w.trains.map((t) => [t.id, t.poses.map((p) => p.position.clone())]));
+    run(w, 240, 1 / 60, () => {
+      for (const tr of w.trains) {
+        const before = prev.get(tr.id);
+        if (before) tr.poses.forEach((p, k) => (maxJump = Math.max(maxJump, p.position.distanceTo(before[k]))));
+        if (tr.state === 'dwell' && tr.station !== null) {
+          if (!visited.has(tr.id)) visited.set(tr.id, new Set());
+          visited.get(tr.id)!.add(tr.station);
+        }
+      }
+      prev = new Map(w.trains.map((t) => [t.id, t.poses.map((p) => p.position.clone())]));
+    });
     expect(w.stats.passengers).toBeGreaterThan(0);
-    expect(w.money).toBeGreaterThan(moneyAfterBuild);
+    expect([...visited.values()].some((s) => s.size >= 2)).toBe(true);
     expect(maxJump).toBeLessThan(0.08);
   });
 
   it('存檔與讀檔後狀態一致', () => {
     const w = World.create('SAVE77');
-    const [s, e] = connectTwoTowns(w);
-    w.buildStation(s);
-    w.buildStation(e);
-    w.buyTrain(s, 'steam');
-    for (let i = 0; i < 600; i++) w.tick(1 / 30);
+    run(w, DAY_SECONDS * 1.5, 0.1);
     const data = JSON.parse(JSON.stringify(w.serialize()));
     const r = World.deserialize(data);
-    expect(r.net.edges()).toEqual(w.net.edges());
+    expect(r.net.edges().length).toBe(w.net.edges().length);
     expect([...r.stations.keys()].sort()).toEqual([...w.stations.keys()].sort());
-    expect(r.trains.length).toBe(1);
-    expect(r.towns.map((t) => t.tiles)).toEqual(w.towns.map((t) => t.tiles));
-    expect(r.money).toBe(Math.round(w.money));
-  });
-
-  it('拆除鐵軌會讓壓在上面的列車收回並退款', () => {
-    const w = World.create('DEMO99');
-    const [s, e] = connectTwoTowns(w);
-    w.buildStation(s);
-    w.buildStation(e);
-    w.buyTrain(s, 'steam');
-    const before = w.money;
-    expect(w.demolish(s).ok).toBe(true); // 先拆車站
-    expect(w.stations.has(s)).toBe(false);
-    expect(w.demolish(s).ok).toBe(true); // 再拆軌道，列車壓在上面
-    expect(w.trains.length).toBe(0);
-    expect(w.money).toBeGreaterThan(before);
+    expect(r.towns.map((t) => t.pop)).toEqual(w.towns.map((t) => Math.round(t.pop)));
+    expect(r.traffic.airports.map((a) => a.tiles)).toEqual(w.traffic.airports.map((a) => a.tiles));
+    expect(r.traffic.ports.map((p) => p.water)).toEqual(w.traffic.ports.map((p) => p.water));
+    expect(r.traffic.canals.length).toBe(w.traffic.canals.length);
+    expect(r.facilities.list.map((f) => f.tile)).toEqual(w.facilities.list.map((f) => f.tile));
+    expect(r.trains.length).toBe(w.trains.length);
+    // 讀檔後可以繼續運轉
+    run(r, 20, 0.1);
   });
 });
 
-describe('路網分岔', () => {
-  it('Y 字形路網上的多列車能到達每一座車站且不瞬移', () => {
-    const w = World.create('JUNC05');
-    w.money = 1e6;
-    const [s, e] = connectTwoTowns(w);
-    // 從主線中段拉一條支線到第三座城鎮
-    const main = planTrack(w.geo, w.net, s, e)!.tiles;
-    const mid = main[Math.floor(main.length / 2)];
-    let third = -1;
-    for (let t = 0; t < w.towns.length && third < 0; t++) {
-      const cand = freeNeighbor(w, t);
-      if (cand === s || cand === e || w.net.hasTrack(cand)) continue;
-      const plan = planTrack(w.geo, w.net, mid, cand, w.isTrackBlocked);
-      if (plan && plan.tiles.length > 5 && plan.tiles.length < 40) {
-        w.buildTrack(plan);
-        third = cand;
+describe('微型天氣', () => {
+  it('寒冷地區在風暴下積雪，回暖後融化', () => {
+    const w = World.create('SNOWY1');
+    const weather = w.weather;
+    let cold = -1;
+    let warm = -1;
+    for (let i = 0; i < w.terrain.length; i++) {
+      if (w.terrain[i].level < 0 || w.terrain[i].level > 3) continue;
+      const t = weather.tileTemperature(i, w.time, w.sunDir);
+      if (cold < 0 && t < FREEZING - 0.08) cold = i;
+      if (warm < 0 && t > FREEZING + 0.3) warm = i;
+    }
+    expect(cold).toBeGreaterThanOrEqual(0);
+    expect(warm).toBeGreaterThanOrEqual(0);
+    weather.cells.length = 0;
+    weather.cells.push({ id: 999, dir: w.sphere.tiles[cold].center.clone(), radius: 0.3, age: 50, life: 100, peak: 1, storm: true });
+    weather.snow[cold] = 0;
+    weather.snow[warm] = 1;
+    // 讓雲團不要飄走
+    const before = weather.snow[cold];
+    for (let i = 0; i < 40; i++) {
+      weather.cells[0].dir.copy(w.sphere.tiles[cold].center);
+      weather.cells[0].age = 50;
+      weather.tick(0.5, w.time, w.sunDir);
+    }
+    expect(weather.precip[cold]).toBeGreaterThan(0.5);
+    expect(weather.snow[cold]).toBeGreaterThan(before + 0.3);
+    expect(weather.snow[warm]).toBeLessThan(0.9);
+  });
+
+  it('風場有方向與強弱，風車跟著轉', () => {
+    const w = World.create('WINDY1');
+    run(w, 30, 0.1);
+    const speeds = Array.from(w.weather.windSpeed);
+    expect(Math.max(...speeds)).toBeGreaterThan(0.3);
+    expect(Math.min(...speeds)).toBeLessThan(Math.max(...speeds));
+    const mills = w.facilities.list.filter((f) => f.kind === 'windmill');
+    expect(mills.length).toBeGreaterThan(0);
+    for (const m of mills) {
+      const target = w.weather.windSpeed[m.tile] * 2.1;
+      expect(Math.abs(m.spin - target)).toBeLessThan(0.6);
+    }
+  });
+});
+
+describe('海空交通', () => {
+  it('船隻只在水面與運河上航行', () => {
+    const w = World.create('HARBOR');
+    const ships = w.traffic.vehicles.filter((v): v is Ship => v instanceof Ship);
+    expect(w.traffic.ports.length).toBeGreaterThanOrEqual(2);
+    expect(ships.length).toBeGreaterThan(0);
+    let moved = 0;
+    const start = new Map(ships.map((s) => [s.id, s.position.clone()]));
+    const dir = new Vector3();
+    let offWater = 0;
+    run(w, 150, 0.1, () => {
+      for (const s of ships) {
+        const t = nearestTile(w.sphere, dir.copy(s.position).normalize());
+        const ok = w.traffic.isOpenWater(t) || w.canal[t] || w.sphere.tiles[t].neighbors.some((nb) => w.traffic.isOpenWater(nb) || w.canal[nb]);
+        if (!ok) offWater++;
       }
-    }
-    expect(third).toBeGreaterThanOrEqual(0);
-    for (const t of [s, e, third]) expect(w.buildStation(t).ok).toBe(true);
-    expect(w.buyTrain(s, 'steam').ok).toBe(true);
-    expect(w.buyTrain(third, 'steam').ok).toBe(true);
-    const visited = new Map<number, Set<number>>();
-    let prev = w.trains.map((tr) => tr.poses.map((p) => p.position.clone()));
-    let maxJump = 0;
-    for (let i = 0; i < 60 * 400; i++) {
-      w.tick(1 / 60);
-      w.trains.forEach((tr, k) => {
-        tr.poses.forEach((p, c) => (maxJump = Math.max(maxJump, p.position.distanceTo(prev[k][c]))));
-        if (tr.state === 'dwell' && tr.station !== null) {
-          if (!visited.has(tr.id)) visited.set(tr.id, new Set());
-          visited.get(tr.id)!.add(tr.station);
-        }
-      });
-      prev = w.trains.map((tr) => tr.poses.map((p) => p.position.clone()));
-    }
-    expect(maxJump).toBeLessThan(0.08);
-    // 列車在分岔路網上應該輪流跑遍三座車站（必要時在車站折返）
-    expect(visited.size).toBe(2);
-    for (const set of visited.values()) expect(set.size).toBe(3);
+    });
+    for (const s of ships) if (s.position.distanceTo(start.get(s.id)!) > 0.3) moved++;
+    expect(offWater).toBe(0);
+    expect(moved).toBeGreaterThan(0);
+  });
+
+  it('飛機會起飛、巡航並降落在另一座機場', () => {
+    const w = World.create('FLYER9');
+    expect(w.traffic.airports.length).toBeGreaterThanOrEqual(2);
+    const planes = w.traffic.vehicles.filter((v): v is Plane => v instanceof Plane);
+    expect(planes.length).toBeGreaterThan(0);
+    const phases = new Set<string>();
+    let landedElsewhere = false;
+    const homes = new Map(planes.map((p) => [p.id, p.from]));
+    let maxAlt = 0;
+    run(w, 200, 0.05, () => {
+      for (const p of planes) {
+        phases.add(p.phase);
+        maxAlt = Math.max(maxAlt, p.alt);
+        if (p.phase === 'parked' && p.from !== homes.get(p.id)) landedElsewhere = true;
+      }
+    });
+    expect(phases.has('takeoff') && phases.has('cruise') && phases.has('landing')).toBe(true);
+    expect(landedElsewhere).toBe(true);
+    expect(maxAlt).toBeGreaterThan(1);
   });
 });

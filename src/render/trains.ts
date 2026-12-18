@@ -2,11 +2,7 @@ import {
   BufferGeometry,
   Color,
   Group,
-  IcosahedronGeometry,
-  InstancedMesh,
-  Matrix4,
   Mesh,
-  MeshStandardMaterial,
   Quaternion,
   Vector3,
 } from 'three';
@@ -14,9 +10,11 @@ import type { Train } from '../sim/train';
 import type { TrainKind } from '../sim/types';
 import type { World } from '../sim/world';
 import { createGlowMaterial } from './materials';
+import type { SmokeSystem } from './smoke';
 import { ShapeBuilder, surfaceQuaternion } from './util';
 
 const L = 0.15; // 車廂長
+const STEAM_COLOR = new Color('#f4f4f2');
 const WIN = '#2d3038';
 
 function bogies(b: ShapeBuilder, color = '#26282b'): void {
@@ -131,30 +129,20 @@ interface CarModels {
   tail?: BufferGeometry;
 }
 
-const SMOKE_MAX = 220;
-
-interface Puff {
-  pos: Vector3;
-  vel: Vector3;
-  age: number;
-  life: number;
-  size: number;
-}
-
 /** 列車模型與蒸汽白煙。每列車一個 Group，每節車廂一個 Mesh。 */
 export class TrainLayer {
   readonly group = new Group();
   private models: Record<TrainKind, CarModels>;
   private mat = createGlowMaterial({ roughness: 0.55, metalness: 0.05 }, new Color(1, 0.86, 0.55), 2.4);
   private visuals = new Map<number, Group>();
-  private smoke: InstancedMesh;
-  private puffs: Puff[] = [];
   private smokeClock = new Map<number, number>();
   private up = new Vector3();
-  private q = new Quaternion();
   private flipQ = new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), Math.PI);
 
-  constructor(private world: World) {
+  constructor(
+    public world: World,
+    private smoke: SmokeSystem
+  ) {
     const cabE = electricCar(true);
     const cabB = bulletCar(true);
     this.models = {
@@ -162,12 +150,6 @@ export class TrainLayer {
       electric: { head: cabE, middle: electricCar(false), tail: cabE },
       bullet: { head: cabB, middle: bulletCar(false), tail: cabB },
     };
-    const puffGeo = new IcosahedronGeometry(1, 0);
-    const puffMat = new MeshStandardMaterial({ color: '#f4f4f2', roughness: 1, transparent: true, opacity: 0.82, flatShading: true, depthWrite: false });
-    this.smoke = new InstancedMesh(puffGeo, puffMat, SMOKE_MAX);
-    this.smoke.count = 0;
-    this.smoke.frustumCulled = false;
-    this.group.add(this.smoke);
   }
 
   sync(): void {
@@ -210,7 +192,6 @@ export class TrainLayer {
       });
       if (tr.kind === 'steam') this.emitSmoke(tr, dt);
     }
-    this.updateSmoke(dt);
   }
 
   private emitSmoke(tr: Train, dt: number): void {
@@ -223,35 +204,14 @@ export class TrainLayer {
       return;
     }
     this.smokeClock.set(tr.id, 0);
-    if (this.puffs.length >= SMOKE_MAX) this.puffs.shift();
     const up = pose.position.clone().normalize();
     const pos = pose.position.clone().addScaledVector(pose.forward, 0.052).addScaledVector(up, 0.1);
-    const drift = new Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).multiplyScalar(0.02);
-    this.puffs.push({
-      pos,
-      vel: up.multiplyScalar(0.07).add(drift).addScaledVector(pose.forward, -tr.speed * 0.25),
-      age: 0,
-      life: 1.1 + Math.random() * 0.6,
-      size: 0.009 + Math.random() * 0.005,
-    });
-  }
-
-  private updateSmoke(dt: number): void {
-    const m = new Matrix4();
-    const s = new Vector3();
-    let n = 0;
-    this.puffs = this.puffs.filter((p) => (p.age += dt) < p.life);
-    for (const p of this.puffs) {
-      p.pos.addScaledVector(p.vel, dt);
-      p.vel.multiplyScalar(1 - dt * 0.8);
-      const t = p.age / p.life;
-      const size = p.size * (1 + t * 1.5) * (t > 0.75 ? (1 - t) / 0.25 : 1);
-      s.setScalar(size);
-      m.compose(p.pos, this.q, s);
-      this.smoke.setMatrixAt(n++, m);
-    }
-    this.smoke.count = n;
-    this.smoke.instanceMatrix.needsUpdate = true;
+    const jitter = new Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).multiplyScalar(0.02);
+    const vel = up.clone().multiplyScalar(0.07).add(jitter).addScaledVector(pose.forward, -tr.speed * 0.25);
+    const tile = tr.headTile >= 0 ? tr.headTile : 0;
+    const w = this.world.weather.wind;
+    const drift = new Vector3(w[tile * 3], w[tile * 3 + 1], w[tile * 3 + 2]).multiplyScalar(0.05);
+    this.smoke.emit(pos, vel, drift, 0.009 + Math.random() * 0.005, 1.1 + Math.random() * 0.6, STEAM_COLOR);
   }
 
   /** 列車中心點（給點選與跟拍用） */

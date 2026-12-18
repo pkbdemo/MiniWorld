@@ -26,8 +26,6 @@ export const COLORS = {
   bridgePier: new Color('#cfc3ad'),
   portalStone: new Color('#b9ad98'),
   portalDark: new Color('#2a2622'),
-  ghost: new Color('#ffffff'),
-  ghostBad: new Color('#ff6a55'),
 };
 
 export const WALL_COLORS = ['#f6efe2', '#f3e3c3', '#e9eef0', '#f7dcc7', '#dfe9d7', '#f4e7ef'].map((c) => new Color(c));
