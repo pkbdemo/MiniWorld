@@ -1,33 +1,54 @@
 import { Vector3 } from 'three';
 import { Sound } from './audio';
 import { normalizeSeed, randomSeed } from './core/rng';
-import { WorldView } from './render/view';
 import { HIGHLIGHT } from './render/overlay';
+import { WorldView } from './render/view';
 import { clearSave, exportSave, importSave, loadSaved, saveWorld } from './save';
-import { planTrack, type TrackPlan } from './sim/pathfind';
-import { STATION_COST, TIER_LABEL, TRAIN_SPECS, TREE_COST, townTier, type TrainKind } from './sim/types';
+import { FACILITY_LABEL, type Facility } from './sim/facilities';
+import { Balloon, Plane, Ship, type Vehicle } from './sim/traffic';
+import { SEASON_LABEL, TIER_LABEL, TRAIN_SPECS, townTier } from './sim/types';
+import { BEAUFORT, FREEZING, beaufort, seasonIndex, toCelsius, windFrom } from './sim/weather';
 import { World } from './sim/world';
 import { fmt, h } from './ui/dom';
-import { Hud, TOOLS, type Tool } from './ui/hud';
+import { Hud, WATCHES, type Watch, type WeatherReadout } from './ui/hud';
+import { PLANET_RADIUS } from './world/constants';
+import { nearestTile } from './world/hexsphere';
 import { BIOME_LABEL } from './world/terrain';
 
-type Selection = { kind: 'town'; id: number } | { kind: 'station'; id: number } | { kind: 'train'; id: number } | { kind: 'tile'; id: number } | null;
+type Selection =
+  | { kind: 'town'; id: number }
+  | { kind: 'station'; id: number }
+  | { kind: 'train'; id: number }
+  | { kind: 'vehicle'; id: number }
+  | { kind: 'facility'; id: number }
+  | { kind: 'tile'; id: number }
+  | null;
+
+type Follow = { kind: 'train' | 'vehicle'; id: number; watch: Watch } | null;
 
 const DRAG_THRESHOLD = 6;
+const SHIP_LABEL = { ferry: '渡輪', cargo: '貨櫃輪', sail: '帆船' } as const;
+const VEHICLE_WATCH = { plane: 'plane', balloon: 'balloon', airship: 'airship', ship: 'ship' } as const;
+const _v = new Vector3();
 
-/** 遊戲主控：接收輸入、呼叫模擬、更新畫面與介面。 */
+export function vehicleLabel(v: Vehicle): string {
+  if (v instanceof Ship) return SHIP_LABEL[v.shipKind];
+  if (v instanceof Plane) return '客機';
+  if (v instanceof Balloon) return '熱氣球';
+  return '飛船';
+}
+
+/** 觀測站主控：接收輸入（只有鏡頭與點選）、推進模擬、更新畫面與介面。 */
 export class App {
   private world: World;
   private view: WorldView;
   private hud: Hud;
   private sound = new Sound();
-  private tool: Tool = 'observe';
-  private trainKind: TrainKind = 'steam';
   private speed = 1;
   private selection: Selection = null;
-  private followId: number | null = null;
-  private trackAnchor: number | null = null;
-  private plan: TrackPlan | null = null;
+  private follow: Follow = null;
+  /** 每種觀察對象上次看到第幾個 */
+  private cursor = new Map<Watch, number>();
   private lastPointer = { x: 0, y: 0 };
   private pointers = new Map<number, { x: number; y: number }>();
   private drag: { x: number; y: number; button: number; moved: boolean; pinch?: { dist: number; angle: number } } | null = null;
@@ -45,9 +66,8 @@ export class App {
     if (urlSeed) history.replaceState(null, '', location.pathname);
     this.view = new WorldView(sceneEl, this.world);
     this.hud = new Hud(uiEl, {
-      onTool: (t) => this.setTool(t),
+      onWatch: (w) => this.watch(w),
       onSpeed: (s) => this.setSpeed(s),
-      onTrainKind: (k) => this.setTrainKind(k),
       onNewPlanet: (seed) => this.newPlanet(seed),
       onExport: () => exportSave(this.world),
       onImport: (f) => void this.importFile(f),
@@ -61,26 +81,25 @@ export class App {
         return this.view.tiltShift;
       },
       onShare: () => this.share(),
-      onFocusGoal: () => this.focusGoal(),
+      onFocusSite: () => this.focusSite(),
       onUiSound: () => this.sound.click(),
     });
     this.view.tiltShift = localStorage.getItem('miniworld.tiltshift') !== '0';
     this.hud.refreshToggles(!this.sound.muted, this.view.tiltShift);
     this.attachWorld();
-    this.setTool('observe');
     this.setSpeed(1);
     this.bindInput();
-    const welcome = fresh && !localStorage.getItem('miniworld.welcomed');
+    const welcome = fresh && !localStorage.getItem('miniworld.welcomed.v3');
     this.introCamera(fresh, !welcome);
     if (welcome) {
       this.hud.showWelcome(() => {
-        localStorage.setItem('miniworld.welcomed', '1');
+        localStorage.setItem('miniworld.welcomed.v3', '1');
         this.sound.unlock();
         this.view.rig.zoomBy(0.45 - this.view.rig.targetZoom);
       });
     }
     requestAnimationFrame(this.loop);
-    if (import.meta.env.DEV) (window as unknown as { __mw: unknown }).__mw = { app: this, planTrack };
+    if (import.meta.env.DEV) (window as unknown as { __mw: unknown }).__mw = { app: this };
   }
 
   // ───────────────────────── 世界切換 ─────────────────────────
@@ -89,16 +108,18 @@ export class App {
     this.unsub.forEach((u) => u());
     const ev = this.world.events;
     this.unsub = [
-      ev.on('log', (e) => this.hud.pushLog(e)),
-      ev.on('goal', () => this.sound.goal()),
-      ev.on('fare', ({ tile, amount }) => this.showFare(tile, amount)),
+      ev.on('log', (e) => {
+        this.hud.pushLog(e);
+        if (e.tone === 'milestone') this.sound.goal();
+      }),
+      ev.on('arrive', ({ tile, count }) => this.showArrival(tile, count)),
       ev.on('towns', () => this.refreshInspector()),
       ev.on('day', () => saveWorld(this.world)),
     ];
     this.hud.setJournal(this.world.log);
-    this.hud.setTrainKind(this.trainKind, this.world);
     for (const el of this.labelEls.values()) el.remove();
     this.labelEls.clear();
+    this.cursor.clear();
   }
 
   private newPlanet(seed: string | null): void {
@@ -107,8 +128,7 @@ export class App {
     this.view.setWorld(this.world);
     this.attachWorld();
     this.select(null);
-    this.stopFollow();
-    this.setTool('observe');
+    this.stopFollow(false);
     this.introCamera(true);
     saveWorld(this.world);
     this.hud.toast(`抵達星球 ${this.world.seed}`, 'good');
@@ -121,7 +141,7 @@ export class App {
       this.view.setWorld(w);
       this.attachWorld();
       this.select(null);
-      this.stopFollow();
+      this.stopFollow(false);
       this.introCamera(false);
       saveWorld(w);
       this.hud.toast('存檔已匯入', 'good');
@@ -138,10 +158,10 @@ export class App {
     );
   }
 
-  /** 開場：從太空看向陽面的第一座城鎮 */
+  /** 開場：從太空看向陽面的車站 */
   private introCamera(fresh: boolean, autoZoom = true): void {
     const w = this.world;
-    const sun = new Vector3(Math.cos(w.dayFraction * Math.PI * 2), 0.28, Math.sin(w.dayFraction * Math.PI * 2)).normalize();
+    const sun = w.sunDir;
     let target = w.towns[0]?.center ?? 0;
     let best = -Infinity;
     const tiles = w.sphere.tiles;
@@ -159,27 +179,11 @@ export class App {
     if (fresh && autoZoom) setTimeout(() => rig.zoomBy(0.45 - rig.targetZoom), 700);
   }
 
-  private focusGoal(): void {
-    const w = this.world;
-    const g = w.currentGoal();
-    if (!g) return;
-    if (g.id === 'first-track' || g.id === 'two-stations') this.setTool(g.id === 'first-track' ? 'track' : 'station');
-    if (g.id === 'first-train') this.setTool('train');
-    const town = [...w.towns].sort((a, b) => w.sphere.tiles[a.center].center.dot(this.view.rig.focus) - w.sphere.tiles[b.center].center.dot(this.view.rig.focus)).pop();
-    if (town && (g.id === 'first-track' || g.id === 'two-stations')) this.view.rig.flyTo(w.sphere.tiles[town.center].center, Math.max(this.view.rig.targetZoom, 0.5));
-  }
-
-  // ───────────────────────── 工具與狀態 ─────────────────────────
-
-  private setTool(tool: Tool): void {
-    if (tool !== this.tool) this.sound.click();
-    this.tool = tool;
-    this.trackAnchor = null;
-    this.plan = null;
-    this.view.preview.show(null, true);
-    this.hud.setTool(tool);
-    if (tool === 'train') this.hud.setTrainKind(this.trainKind, this.world);
-    this.updateHover();
+  private focusSite(): void {
+    const site = this.world.planner.site;
+    if (site === null) return;
+    this.stopFollow(false);
+    this.view.rig.flyTo(this.world.sphere.tiles[site].center, Math.max(this.view.rig.targetZoom, 0.72));
   }
 
   private setSpeed(s: number): void {
@@ -187,20 +191,142 @@ export class App {
     this.hud.setSpeed(s);
   }
 
-  private setTrainKind(k: TrainKind): void {
-    if (!this.world.isTrainUnlocked(k)) {
-      this.hud.toast(`累計載客 ${fmt(TRAIN_SPECS[k].unlockPassengers)} 人次後解鎖${TRAIN_SPECS[k].label}`, 'warn');
-      this.sound.error();
+  // ───────────────────────── 觀察對象 ─────────────────────────
+
+  /** 依類別找出可跟拍／飛往的對象 id 清單 */
+  private candidates(watch: Watch): number[] {
+    const w = this.world;
+    switch (watch) {
+      case 'train':
+        return w.trains.map((t) => t.id);
+      case 'plane':
+      case 'balloon':
+      case 'airship':
+      case 'ship':
+        return w.traffic.vehicles.filter((v) => v.kind === watch).map((v) => v.id);
+      case 'windmill':
+        return w.facilities.list.filter((f) => f.kind === 'windmill' || f.kind === 'turbine').map((f) => f.id);
+      default:
+        return w.facilities.list.filter((f) => f.kind === watch).map((f) => f.id);
+    }
+  }
+
+  /** 選擇一類觀察對象：交通工具開始跟拍，設施直接飛過去 */
+  private watch(watch: Watch, step = 1): void {
+    const ids = this.candidates(watch);
+    const label = WATCHES.find((x) => x.id === watch)!.label;
+    if (ids.length === 0) {
+      this.hud.toast(`這顆星球上還沒有${label}`, 'info');
       return;
     }
-    this.trainKind = k;
-    this.hud.setTrainKind(k, this.world);
-    this.updateHover();
+    this.sound.click();
+    // 優先選畫面附近、在向陽面的對象；之後依序輪替
+    let idx: number;
+    const current = this.follow?.watch === watch ? this.follow.id : this.selection && 'id' in this.selection ? this.selection.id : null;
+    const curIdx = current !== null ? ids.indexOf(current) : -1;
+    if (curIdx >= 0) idx = (curIdx + step + ids.length) % ids.length;
+    else if (this.cursor.has(watch)) idx = (this.cursor.get(watch)! + 1) % ids.length;
+    else idx = this.nearestIndex(watch, ids);
+    this.cursor.set(watch, idx);
+    const id = ids[idx];
+    if (watch === 'train') {
+      this.startFollow({ kind: 'train', id, watch });
+      this.select({ kind: 'train', id });
+    } else if (watch in VEHICLE_WATCH) {
+      this.startFollow({ kind: 'vehicle', id, watch });
+      this.select({ kind: 'vehicle', id });
+    } else {
+      this.stopFollow(false);
+      const f = this.world.facilities.list.find((x) => x.id === id)!;
+      this.view.rig.flyTo(this.world.sphere.tiles[f.tile].center, 0.8);
+      this.select({ kind: 'facility', id });
+      this.hud.setWatch(watch);
+    }
   }
+
+  private nearestIndex(watch: Watch, ids: number[]): number {
+    const focus = this.view.rig.focus;
+    let best = 0;
+    let bestScore = -Infinity;
+    ids.forEach((id, i) => {
+      const p = this.positionOf(watch, id);
+      if (!p) return;
+      _v.copy(p).normalize();
+      const score = _v.dot(focus) + _v.dot(this.world.sunDir) * 0.3;
+      if (score > bestScore) {
+        bestScore = score;
+        best = i;
+      }
+    });
+    return best;
+  }
+
+  private positionOf(watch: Watch, id: number): Vector3 | null {
+    const w = this.world;
+    if (watch === 'train') {
+      const tr = w.trains.find((t) => t.id === id);
+      return tr ? this.view.trains.trainCenter(tr) : null;
+    }
+    if (watch in VEHICLE_WATCH) return this.view.traffic.centerOf(id);
+    const f = w.facilities.list.find((x) => x.id === id);
+    return f ? w.sphere.tiles[f.tile].center : null;
+  }
+
+  private startFollow(f: NonNullable<Follow>): void {
+    this.follow = f;
+    this.view.highlight.set(null);
+    this.hud.setWatch(f.watch);
+    const name = f.kind === 'train' ? this.world.trains.find((t) => t.id === f.id)?.name : this.world.traffic.vehicle(f.id)?.name;
+    this.hud.setFollow(
+      `跟拍中：${name ?? ''}`,
+      () => this.watch(f.watch),
+      () => this.stopFollow()
+    );
+    this.refreshInspector();
+  }
+
+  private stopFollow(zoomOut = true): void {
+    this.view.followAltitude = null;
+    this.hud.setWatch(null);
+    if (this.follow === null) return;
+    this.follow = null;
+    this.hud.setFollow(null);
+    if (zoomOut) this.view.rig.zoomBy(-0.12);
+    this.refreshInspector();
+  }
+
+  private updateFollow(dt: number): void {
+    const f = this.follow;
+    if (!f) return;
+    const rig = this.view.rig;
+    if (f.kind === 'train') {
+      const tr = this.world.trains.find((t) => t.id === f.id);
+      if (!tr) return this.stopFollow();
+      const pose = tr.poses[0];
+      this.view.followAltitude = null;
+      rig.follow(this.view.trains.trainCenter(tr), tr.flipped ? pose.forward.clone().negate() : pose.forward, Math.max(0.8, Math.min(0.92, rig.targetZoom)));
+      return;
+    }
+    const v = this.world.traffic.vehicle(f.id);
+    const pos = this.view.traffic.centerOf(f.id);
+    if (!v || !pos) return this.stopFollow();
+    const alt = pos.length() - PLANET_RADIUS;
+    const air = v.kind !== 'ship';
+    const cur = this.view.followAltitude ?? alt;
+    this.view.followAltitude = air ? cur + (alt - cur) * Math.min(1, dt * 3) : null;
+    const zoom = v.kind === 'plane' ? 0.78 : v.kind === 'airship' ? 0.8 : v.kind === 'balloon' ? 0.84 : 0.86;
+    rig.follow(pos, v.forward, Math.max(zoom - 0.1, Math.min(zoom + 0.08, rig.targetZoom)));
+  }
+
+  // ───────────────────────── 資訊面板 ─────────────────────────
 
   private select(sel: Selection): void {
     this.selection = sel;
     this.refreshInspector();
+  }
+
+  private flyButton(dir: Vector3, zoom = 0.62) {
+    return { label: '飛過去', onClick: () => (this.stopFollow(false), this.view.rig.flyTo(dir, Math.max(zoom, this.view.rig.targetZoom))) };
   }
 
   private refreshInspector(): void {
@@ -215,16 +341,23 @@ export class App {
       const t = w.towns[s.id];
       const stations = [...w.stations.values()].filter((st) => st.towns.includes(t.id));
       const served = stations.some((st) => w.trains.some((tr) => tr.lastVisit.has(st.tile)));
+      const airport = w.traffic.airports.find((a) => a.town === t.id);
+      const port = w.traffic.ports.find((p) => p.town === t.id);
+      const facs = w.facilities.list.filter((f) => f.town === t.id);
+      const counts = new Map<string, number>();
+      for (const f of facs) counts.set(FACILITY_LABEL[f.kind], (counts.get(FACILITY_LABEL[f.kind]) ?? 0) + 1);
       this.hud.showInspector(
         t.name,
         `${TIER_LABEL[townTier(t.pop)]} · ${BIOME_LABEL[w.terrain[t.center].biome]}`,
         [
           ['人口', fmt(t.pop)],
-          ['車站', stations.length ? stations.map((x) => x.name).join('、') : '尚無'],
+          ['車站', stations.length ? stations.map((x) => x.name).join('、') : '尚未通車'],
           ['昨日旅客', fmt(t.lastActivity)],
-          ['狀態', t.crowded ? '腹地不足，人口已達上限' : served ? '鐵路帶來人潮，持續成長中' : stations.length ? '等待列車停靠' : '在兩格內蓋車站就能通車'],
+          ['機場／港口', [airport?.name, port?.name].filter(Boolean).join('、') || '無'],
+          ['設施', counts.size ? [...counts].map(([k, n]) => `${k} ${n}`).join('、') : '無'],
+          ['狀態', t.crowded ? '腹地不足，人口已達上限' : served ? '鐵路帶來人潮，持續成長中' : stations.length ? '等待列車停靠' : '等待鐵道公司延伸路線'],
         ],
-        [{ label: '飛過去', onClick: () => this.view.rig.flyTo(w.sphere.tiles[t.center].center, Math.max(0.62, this.view.rig.targetZoom)) }],
+        [this.flyButton(w.sphere.tiles[t.center].center)],
         close
       );
     } else if (s.kind === 'station') {
@@ -237,23 +370,17 @@ export class App {
         [
           ['候車旅客', fmt(st.waiting)],
           ['累計旅客', fmt(st.served)],
-          ['停靠列車', trains.length ? trains.map((t) => t.name).join('、') : '無'],
+          ['即將停靠', trains.length ? trains.map((t) => t.name).join('、') : '無'],
         ],
-        [
-          {
-            label: `在此發車（$${fmt(TRAIN_SPECS[this.trainKind].cost)}）`,
-            tone: 'primary',
-            onClick: () => this.act(w.buyTrain(st.tile, this.trainKind), () => this.sound.whistle()),
-          },
-          { label: '拆除車站', tone: 'danger', onClick: () => { this.act(w.demolish(st.tile), () => this.sound.build()); this.select(null); } },
-        ],
+        [],
         close
       );
     } else if (s.kind === 'train') {
       const tr = w.trains.find((t) => t.id === s.id);
       if (!tr) return this.select(null);
-      const where = (tile: number | null) => (tile !== null ? w.stations.get(tile)?.name ?? '途中' : '—');
+      const where = (tile: number | null) => (tile !== null ? (w.stations.get(tile)?.name ?? '途中') : '—');
       const status = tr.state === 'moving' ? `前往 ${where(tr.destination)}` : tr.state === 'dwell' ? `停靠 ${where(tr.station)}` : '等待可前往的車站';
+      const following = this.follow?.kind === 'train' && this.follow.id === tr.id;
       this.hud.showInspector(
         tr.name,
         TRAIN_SPECS[tr.kind].label,
@@ -262,61 +389,149 @@ export class App {
           ['乘客', `${tr.passengers} / ${tr.spec.capacity}`],
           ['時速', `${Math.round(tr.speed * 120)} km/h`],
         ],
-        [
-          { label: this.followId === tr.id ? '結束跟拍' : '跟拍', tone: 'primary', onClick: () => (this.followId === tr.id ? this.stopFollow() : this.startFollow(tr.id)) },
-          { label: '退役', tone: 'danger', onClick: () => { this.act(w.removeTrain(tr.id)); this.stopFollow(); this.select(null); } },
-        ],
+        [{ label: following ? '結束跟拍' : '跟拍', tone: 'primary', onClick: () => (following ? this.stopFollow() : this.startFollow({ kind: 'train', id: tr.id, watch: 'train' })) }],
         close
       );
+    } else if (s.kind === 'vehicle') {
+      const v = w.traffic.vehicle(s.id);
+      if (!v) return this.select(null);
+      const following = this.follow?.kind === 'vehicle' && this.follow.id === v.id;
+      const pos = this.view.traffic.centerOf(v.id) ?? v.position;
+      const alt = Math.max(0, pos.length() - PLANET_RADIUS);
+      const rows: [string, string][] = [['狀態', v.status(w)]];
+      if (v.kind !== 'ship') rows.push(['高度', `${fmt(alt * 600)} m`]);
+      rows.push(['速度', `${Math.round(v.speed * (v.kind === 'ship' ? 160 : 420))} km/h`]);
+      if (v instanceof Ship) {
+        const tile = v.tile;
+        rows.push(['海面', w.weather.precip[tile] > 0.15 ? '雨點激起漣漪' : `${BEAUFORT[beaufort(w.weather.windSpeed[tile])]}，${w.weather.windSpeed[tile] > 0.6 ? '浪頭明顯' : '水面平穩'}`]);
+      } else {
+        const tile = nearestTile(w.sphere, pos);
+        _v.set(w.weather.wind[tile * 3], w.weather.wind[tile * 3 + 1], w.weather.wind[tile * 3 + 2]);
+        rows.push(['風', `${windFrom(pos, _v)}風 ${beaufort(w.weather.windSpeed[tile])} 級`]);
+      }
+      this.hud.showInspector(
+        v.name,
+        vehicleLabel(v),
+        rows,
+        [{ label: following ? '結束跟拍' : '跟拍', tone: 'primary', onClick: () => (following ? this.stopFollow() : this.startFollow({ kind: 'vehicle', id: v.id, watch: VEHICLE_WATCH[v.kind] })) }],
+        close
+      );
+    } else if (s.kind === 'facility') {
+      const f = w.facilities.list.find((x) => x.id === s.id);
+      if (!f) return this.select(null);
+      this.hud.showInspector(FACILITY_LABEL[f.kind], `${w.towns[f.town]?.name ?? ''}`, this.facilityRows(f), [this.flyButton(w.sphere.tiles[f.tile].center, 0.86)], close);
     } else {
       const terr = w.terrain[s.id];
       const kind = w.geo.kind(s.id);
-      const note = kind === 'bridge' ? '鋪軌會自動架橋' : kind === 'tunnel' ? '鋪軌會開鑿隧道' : kind === 'blocked' ? '無法鋪設鐵軌' : '可以鋪設鐵軌';
-      this.hud.showInspector(BIOME_LABEL[terr.biome], terr.level >= 0 ? `海拔 ${terr.level * 120 + 20} m` : '海面下', [['鐵路', note], ['樹木', terr.level >= 0 ? `${w.trees[s.id]} 棵` : '—']], [], close);
+      const rows: [string, string][] = [];
+      if (w.canal[s.id]) rows.push(['地貌', '運河']);
+      else if (w.net.hasTrack(s.id)) rows.push(['鐵路', kind === 'bridge' ? '鐵橋' : kind === 'tunnel' ? '隧道' : '鐵軌']);
+      if (terr.level >= 0 && !w.canal[s.id]) rows.push(['樹木', `${w.trees[s.id]} 棵`]);
+      rows.push(...this.weatherRows(s.id));
+      this.hud.showInspector(BIOME_LABEL[terr.biome], terr.level >= 0 ? `海拔 ${terr.level * 120 + 20} m` : '海面下', rows, [], close);
     }
   }
 
-  /** 執行動作並回饋結果 */
-  private act(res: { ok: boolean; message?: string }, onOk?: () => void): boolean {
-    if (res.ok) {
-      if (res.message) this.hud.toast(res.message, 'info');
-      onOk?.();
-      this.refreshInspector();
-      saveWorld(this.world);
-    } else {
-      if (res.message) this.hud.toast(res.message, 'bad');
-      this.sound.error();
+  private facilityRows(f: Facility): [string, string][] {
+    const w = this.world;
+    const wx = w.weather;
+    const rpm = (f.spin / (Math.PI * 2)) * 60;
+    const windRow: [string, string] = ['風', `${windFrom(w.sphere.tiles[f.tile].center, _v.set(wx.wind[f.tile * 3], wx.wind[f.tile * 3 + 1], wx.wind[f.tile * 3 + 2]))}風 ${beaufort(wx.windSpeed[f.tile])} 級（${BEAUFORT[beaufort(wx.windSpeed[f.tile])]}）`];
+    switch (f.kind) {
+      case 'windmill':
+        return [windRow, ['轉速', `${rpm.toFixed(1)} rpm`], ['狀態', rpm < 2 ? '幾乎無風，扇葉緩緩停下' : '扇葉迎風轉動、研磨穀物']];
+      case 'turbine':
+        return [windRow, ['轉速', `${rpm.toFixed(1)} rpm`], ['發電', wx.windSpeed[f.tile] < 0.12 ? '風速未達切入值，停機' : `${Math.round(Math.min(1, wx.windSpeed[f.tile] / 1.4) * 100)}% 額定出力`]];
+      case 'waterwheel': {
+        let rain = wx.precip[f.tile];
+        for (const nb of w.sphere.tiles[f.tile].neighbors) rain = Math.max(rain, wx.precip[nb]);
+        return [
+          ['轉速', `${rpm.toFixed(1)} rpm`],
+          ['水量', rain > 0.25 ? '雨水匯入，水流湍急' : wx.wet[f.tile] > 0.3 ? '雨後水位偏高' : '平常水位'],
+          ['用途', '汲水灌溉田地'],
+        ];
+      }
+      case 'factory': {
+        const town = w.towns[f.town];
+        return [
+          ['產能', `${Math.round(f.output * 100)}%`],
+          ['煙囪', f.output > 0.6 ? '濃煙隨風飄散' : f.output > 0.35 ? '冒著淡淡白煙' : this.view.nightAt(w.sphere.tiles[f.tile].center) > 0.5 ? '夜間減產，零星冒煙' : '訂單不多，零星冒煙'],
+          ['城鎮活動', `昨日旅客 ${fmt(town?.lastActivity ?? 0)}`],
+          windRow,
+        ];
+      }
     }
-    return res.ok;
   }
 
-  private startFollow(id: number): void {
-    this.followId = id;
-    this.view.highlight.set(null);
-    this.setTool('observe');
-    const tr = this.world.trains.find((t) => t.id === id);
-    if (tr) this.hud.setFollow(`跟拍中：${tr.name}`, () => this.stopFollow());
-    this.refreshInspector();
+  private weatherRows(tile: number): [string, string][] {
+    const wx = this.world.weather;
+    const p = this.world.sphere.tiles[tile].center;
+    _v.set(wx.wind[tile * 3], wx.wind[tile * 3 + 1], wx.wind[tile * 3 + 2]);
+    const rows: [string, string][] = [
+      ['天氣', this.condition(tile)],
+      ['氣溫', `${Math.round(toCelsius(wx.temp[tile]))}°C`],
+      ['風', `${windFrom(p, _v)}風 ${beaufort(wx.windSpeed[tile])} 級（${BEAUFORT[beaufort(wx.windSpeed[tile])]}）`],
+    ];
+    if (wx.snow[tile] > 0.03) rows.push(['積雪', `${Math.round(wx.snow[tile] * 40)} cm${wx.temp[tile] > FREEZING ? '，正在融化' : ''}`]);
+    else if (wx.wet[tile] > 0.2) rows.push(['地面', '潮濕']);
+    return rows;
   }
 
-  private stopFollow(): void {
-    if (this.followId === null) return;
-    this.followId = null;
-    this.hud.setFollow(null);
-    this.view.rig.zoomBy(-0.12);
-    this.refreshInspector();
+  private condition(tile: number): string {
+    const wx = this.world.weather;
+    const pr = wx.precip[tile];
+    const cold = wx.temp[tile] < FREEZING;
+    if (pr > 0.55) return cold ? '大雪' : '大雨';
+    if (pr > 0.2) return cold ? '下雪' : '下雨';
+    if (pr > 0.05) return cold ? '飄雪' : '毛毛雨';
+    if (this.cloudCover(tile) > 0.35) return '多雲';
+    return this.view.nightAt(this.world.sphere.tiles[tile].center) > 0.5 ? '晴朗夜空' : '晴';
   }
 
-  private followNext(): void {
-    const trains = this.world.trains;
-    if (trains.length === 0) {
-      this.hud.toast('還沒有列車可以跟拍', 'info');
-      return;
+  private cloudCover(tile: number): number {
+    const w = this.world;
+    const p = w.sphere.tiles[tile].center;
+    let cover = 0;
+    for (const c of w.weather.cells) {
+      const d = p.angleTo(c.dir) / c.radius;
+      if (d < 1) cover = Math.max(cover, (1 - d) * w.weather.intensity(c));
     }
-    const idx = trains.findIndex((t) => t.id === this.followId);
-    const next = trains[(idx + 1) % trains.length];
-    this.startFollow(next.id);
-    this.select({ kind: 'train', id: next.id });
+    return cover;
+  }
+
+  private weatherReadout(): WeatherReadout {
+    const w = this.world;
+    const focus = this.view.rig.focus;
+    const tile = nearestTile(w.sphere, focus);
+    const wx = w.weather;
+    const terr = w.terrain[tile];
+    const town = w.nearestTown(focus);
+    const place = town ? `${town.name}附近` : terr.level < 0 ? '海上' : BIOME_LABEL[terr.biome];
+    const cond = this.condition(tile);
+    const pr = wx.precip[tile];
+    const cold = wx.temp[tile] < FREEZING;
+    const iconKey = pr > 0.05 ? (cold ? 'snow' : 'rain') : this.cloudCover(tile) > 0.35 ? 'cloud' : this.view.nightAt(focus) > 0.5 ? 'moon' : 'sun';
+    _v.set(wx.wind[tile * 3], wx.wind[tile * 3 + 1], wx.wind[tile * 3 + 2]);
+    const b = beaufort(wx.windSpeed[tile]);
+    let extra = '';
+    if (wx.snow[tile] > 0.03) extra = `積雪 ${Math.round(wx.snow[tile] * 40)} cm${wx.temp[tile] > FREEZING ? '，正在融化' : ''}`;
+    else if (pr > 0.05 && terr.level < 0) extra = '雨點在海面激起漣漪';
+    else if (wx.wet[tile] > 0.25) extra = '地面潮濕，樹梢滴著水';
+    const season = SEASON_LABEL[seasonIndex(w.time, focus.y >= 0)];
+    // 以注視點的經度換算當地時間
+    const local = (Math.atan2(focus.z, focus.x) - Math.atan2(w.sunDir.z, w.sunDir.x)) / (Math.PI * 2);
+    const hours = (((12 - local * 24) % 24) + 24) % 24;
+    const clock = `${String(Math.floor(hours)).padStart(2, '0')}:${String(Math.floor((hours % 1) * 60)).padStart(2, '0')}`;
+    return {
+      place,
+      condition: cond,
+      icon: iconKey,
+      temp: `${Math.round(toCelsius(wx.temp[tile]))}°`,
+      wind: `${windFrom(focus, _v)}風 ${b} 級 · ${BEAUFORT[b]}`,
+      extra,
+      season: Math.abs(focus.y) < 0.2 ? '熱帶' : `${season}季`,
+      clock,
+    };
   }
 
   // ───────────────────────── 輸入 ─────────────────────────
@@ -352,7 +567,6 @@ export class App {
         this.view.rig.zoomBy(Math.log(dist / d.pinch.dist) * 0.55);
         this.view.rig.rotateHeading(angle - d.pinch.angle);
         d.pinch = { dist, angle };
-        this.leaveFollow();
         return;
       }
       if (!d.moved && Math.hypot(e.clientX - d.x, e.clientY - d.y) > DRAG_THRESHOLD) d.moved = true;
@@ -361,8 +575,8 @@ export class App {
         const dy = e.clientY - prev.y;
         if (d.button === 2) this.view.rig.rotateHeading(-dx * 0.006);
         else {
-          this.view.rig.pan(dx, dy, canvas.clientHeight);
           this.leaveFollow();
+          this.view.rig.pan(dx, dy, canvas.clientHeight);
         }
         this.view.highlight.set(null);
       }
@@ -379,9 +593,7 @@ export class App {
     canvas.addEventListener('pointerup', end);
     canvas.addEventListener('pointercancel', end);
     canvas.addEventListener('pointerleave', () => {
-      if (!this.drag) {
-        this.view.highlight.set(null);
-      }
+      if (!this.drag) this.view.highlight.set(null);
     });
     canvas.addEventListener(
       'wheel',
@@ -390,8 +602,8 @@ export class App {
         const tile = this.view.pickTile(e.clientX, e.clientY);
         const dir = tile !== null ? this.world.sphere.tiles[tile].center : undefined;
         const delta = -Math.sign(e.deltaY) * Math.min(0.08, Math.abs(e.deltaY) * 0.0009 + 0.02);
-        if (delta < 0) this.leaveFollow();
-        this.view.rig.zoomBy(delta, this.followId === null ? dir : undefined);
+        if (this.follow && delta < 0 && this.view.rig.targetZoom < 0.62) this.stopFollow(false);
+        this.view.rig.zoomBy(delta, this.follow === null ? dir : undefined);
       },
       { passive: false }
     );
@@ -400,20 +612,19 @@ export class App {
       if (e.target instanceof HTMLInputElement || e.metaKey || e.ctrlKey || e.altKey) return;
       if (document.querySelector('.modal-backdrop')) return;
       const k = e.key.toLowerCase();
-      const tool = TOOLS.find((t) => t.key === k);
-      if (tool) return this.setTool(tool.id);
+      const watch = WATCHES.find((t) => t.key === k);
+      if (watch) return this.watch(watch.id);
       const rig = this.view.rig;
       switch (k) {
         case 'escape':
-          if (this.followId !== null) this.stopFollow();
-          else this.cancel();
+          this.cancel();
           break;
         case ' ':
           e.preventDefault();
           this.setSpeed(this.speed === 0 ? 1 : 0);
           break;
         case 'f':
-          this.followNext();
+          this.watch(this.follow?.watch ?? 'train');
           break;
         case 'q':
           rig.rotateHeading(0.25);
@@ -430,23 +641,23 @@ export class App {
           break;
         case 'w':
         case 'arrowup':
-          rig.nudge(0, 1);
           this.leaveFollow();
+          rig.nudge(0, 1);
           break;
         case 's':
         case 'arrowdown':
-          rig.nudge(0, -1);
           this.leaveFollow();
+          rig.nudge(0, -1);
           break;
         case 'a':
         case 'arrowleft':
-          rig.nudge(-1, 0);
           this.leaveFollow();
+          rig.nudge(-1, 0);
           break;
         case 'd':
         case 'arrowright':
-          rig.nudge(1, 0);
           this.leaveFollow();
+          rig.nudge(1, 0);
           break;
         case 'h':
         case '?':
@@ -463,184 +674,38 @@ export class App {
   }
 
   private leaveFollow(): void {
-    if (this.followId !== null) this.stopFollow();
+    if (this.follow !== null) this.stopFollow(false);
   }
 
   private cancel(): void {
-    if (this.trackAnchor !== null) {
-      this.trackAnchor = null;
-      this.plan = null;
-      this.view.preview.show(null, true);
-      this.updateHover();
-    } else if (this.tool !== 'observe') this.setTool('observe');
+    if (this.follow !== null) this.stopFollow();
     else this.select(null);
   }
 
-  /** 城鎮地塊無法鋪軌：改用朝向 from 的最近一個可鋪地塊 */
-  private trackEndpoint(tile: number, from: number | null): number | null {
-    const w = this.world;
-    if (!w.isTrackBlocked(tile)) return tile;
-    const town = w.towns[w.tileTown[tile]];
-    const ref = w.sphere.tiles[from ?? tile].center;
-    let best: number | null = null;
-    let bestD = Infinity;
-    for (const t of town.tiles) {
-      for (const nb of w.sphere.tiles[t].neighbors) {
-        if (w.isTrackBlocked(nb) || w.geo.kind(nb) !== 'ground') continue;
-        const d = w.sphere.tiles[nb].center.distanceTo(ref) + (from === null ? w.sphere.tiles[nb].center.distanceTo(w.sphere.tiles[tile].center) : 0);
-        if (d < bestD) {
-          bestD = d;
-          best = nb;
-        }
-      }
-    }
-    return best;
-  }
-
   private updateHover(): void {
-    const tile = this.drag?.moved ? null : this.view.pickTile(this.lastPointer.x, this.lastPointer.y);
-    const w = this.world;
     const hl = this.view.highlight;
-    if (tile === null) {
+    if (this.follow !== null || this.drag?.moved) {
       hl.set(null);
-      this.hud.setHint(this.toolHint(), 'info');
       return;
     }
-    switch (this.tool) {
-      case 'observe': {
-        if (this.followId !== null) hl.set(null);
-        else hl.set(tile, HIGHLIGHT.neutral, 0, 0.35);
-        this.hud.setHint(null);
-        break;
-      }
-      case 'track': {
-        if (this.trackAnchor === null) {
-          const ep = this.trackEndpoint(tile, null);
-          const ok = ep !== null && w.geo.kind(ep) !== 'blocked';
-          hl.set(ep ?? tile, ok ? HIGHLIGHT.ok : HIGHLIGHT.bad);
-          this.hud.setHint(ok ? '點一下設定起點' : '這裡無法鋪設鐵軌', ok ? 'info' : 'bad');
-          break;
-        }
-        const ep = this.trackEndpoint(tile, this.trackAnchor);
-        this.plan = ep !== null ? planTrack(w.geo, w.net, this.trackAnchor, ep, w.isTrackBlocked) : null;
-        if (!this.plan) {
-          hl.set(tile, HIGHLIGHT.bad);
-          this.view.preview.show(null, false);
-          this.hud.setHint(ep === this.trackAnchor ? '再點一次起點可取消' : '找不到可行的路線（坡度太陡或被城鎮擋住）', 'bad');
-          break;
-        }
-        const affordable = this.plan.cost <= w.money;
-        hl.set(ep, affordable ? HIGHLIGHT.ok : HIGHLIGHT.bad);
-        this.view.preview.show(this.plan.tiles, affordable);
-        const extras = [this.plan.bridges ? `橋 ${this.plan.bridges} 格` : '', this.plan.tunnels ? `隧道 ${this.plan.tunnels} 格` : ''].filter(Boolean).join('、');
-        this.hud.setHint(
-          this.plan.newLinks.length === 0
-            ? '這段已經有鐵軌了'
-            : `${this.plan.newLinks.length} 段鐵軌${extras ? `（含${extras}）` : ''} · $${fmt(this.plan.cost)}${affordable ? '' : '（資金不足）'} · 右鍵結束`,
-          affordable ? 'ok' : 'bad'
-        );
-        break;
-      }
-      case 'station': {
-        const block = w.stationBlocker(tile);
-        hl.set(tile, block ? HIGHLIGHT.bad : HIGHLIGHT.ok);
-        if (block) this.hud.setHint(block, 'bad');
-        else {
-          const towns = this.previewTowns(tile);
-          this.hud.setHint(towns.length ? `蓋車站 $${STATION_COST} · 服務 ${towns.join('、')}` : `蓋車站 $${STATION_COST} · 附近沒有城鎮`, towns.length ? 'ok' : 'info');
-        }
-        break;
-      }
-      case 'train': {
-        const st = w.stations.get(tile);
-        hl.set(tile, st ? HIGHLIGHT.ok : HIGHLIGHT.neutral);
-        this.hud.setHint(st ? `在「${st.name}」發出${TRAIN_SPECS[this.trainKind].label} · $${fmt(TRAIN_SPECS[this.trainKind].cost)}` : '點選一座車站發車', st ? 'ok' : 'info');
-        break;
-      }
-      case 'trees': {
-        const block = w.treeBlocker(tile);
-        hl.set(tile, block ? HIGHLIGHT.bad : HIGHLIGHT.ok);
-        this.hud.setHint(block ?? `種一片小樹林 · $${TREE_COST * 3}`, block ? 'bad' : 'ok');
-        break;
-      }
-      case 'demolish': {
-        const has = w.stations.has(tile) || w.net.hasTrack(tile);
-        hl.set(tile, has ? HIGHLIGHT.bad : HIGHLIGHT.neutral);
-        this.hud.setHint(has ? (w.stations.has(tile) ? '拆除車站（退回一半費用）' : '拆除這格的鐵軌（退回一半費用）') : '點選有鐵軌或車站的地塊', has ? 'bad' : 'info');
-        break;
-      }
-    }
-  }
-
-  private previewTowns(tile: number): string[] {
-    const w = this.world;
-    const seen = new Set<number>([tile]);
-    let frontier = [tile];
-    for (let d = 0; d < 2; d++) {
-      const next: number[] = [];
-      for (const t of frontier) for (const nb of w.sphere.tiles[t].neighbors) if (!seen.has(nb)) { seen.add(nb); next.push(nb); }
-      frontier = next;
-    }
-    const names = new Set<string>();
-    for (const t of seen) if (w.tileTown[t] >= 0) names.add(w.towns[w.tileTown[t]].name);
-    return [...names];
-  }
-
-  private toolHint(): string | null {
-    if (this.tool === 'observe') return null;
-    return TOOLS.find((t) => t.id === this.tool)!.desc;
+    const tile = this.view.pickTile(this.lastPointer.x, this.lastPointer.y);
+    if (tile === null) hl.set(null);
+    else hl.set(tile, HIGHLIGHT.neutral, 0, 0.35);
   }
 
   private click(x: number, y: number): void {
     const w = this.world;
-    if (this.tool === 'observe') {
-      const trainId = this.view.pickTrain(x, y);
-      if (trainId !== null) return this.select({ kind: 'train', id: trainId });
-    }
+    const vehicle = this.view.pickVehicle(x, y);
+    if (vehicle !== null) return this.select({ kind: 'vehicle', id: vehicle });
+    const trainId = this.view.pickTrain(x, y);
+    if (trainId !== null) return this.select({ kind: 'train', id: trainId });
+    const fac = this.view.pickFacility(x, y);
+    if (fac !== null) return this.select({ kind: 'facility', id: fac });
     const tile = this.view.pickTile(x, y);
     if (tile === null) return;
-    switch (this.tool) {
-      case 'observe': {
-        if (w.stations.has(tile)) this.select({ kind: 'station', id: tile });
-        else if (w.tileTown[tile] >= 0) this.select({ kind: 'town', id: w.tileTown[tile] });
-        else this.select({ kind: 'tile', id: tile });
-        break;
-      }
-      case 'track': {
-        if (this.trackAnchor === null) {
-          const ep = this.trackEndpoint(tile, null);
-          if (ep === null || w.geo.kind(ep) === 'blocked') return void this.sound.error();
-          this.trackAnchor = ep;
-          this.sound.click();
-          this.updateHover();
-          return;
-        }
-        const ep = this.trackEndpoint(tile, this.trackAnchor);
-        if (ep === this.trackAnchor) return this.cancel();
-        if (!this.plan) return void this.sound.error();
-        if (this.act(w.buildTrack(this.plan), () => this.sound.build())) {
-          this.trackAnchor = this.plan.tiles[this.plan.tiles.length - 1];
-          this.plan = null;
-          this.view.preview.show(null, true);
-          this.updateHover();
-        }
-        break;
-      }
-      case 'station':
-        if (this.act(w.buildStation(tile), () => this.sound.station())) this.updateHover();
-        break;
-      case 'train':
-        if (!w.stations.has(tile)) return void this.sound.error();
-        this.act(w.buyTrain(tile, this.trainKind), () => this.sound.whistle());
-        break;
-      case 'trees':
-        this.act(w.plantTrees(tile), () => this.sound.click());
-        break;
-      case 'demolish':
-        this.act(w.demolish(tile), () => this.sound.build());
-        this.updateHover();
-        break;
-    }
+    if (w.stations.has(tile)) this.select({ kind: 'station', id: tile });
+    else if (w.tileTown[tile] >= 0) this.select({ kind: 'town', id: w.tileTown[tile] });
+    else this.select({ kind: 'tile', id: tile });
   }
 
   // ───────────────────────── 畫面迴圈 ─────────────────────────
@@ -648,25 +713,19 @@ export class App {
   private loop = (now: number) => {
     const dt = Math.min(0.1, (now - this.last) / 1000);
     this.last = now;
-    this.world.tick(dt * this.speed);
-
-    if (this.followId !== null) {
-      const tr = this.world.trains.find((t) => t.id === this.followId);
-      if (!tr) this.stopFollow();
-      else {
-        const pose = tr.poses[0];
-        this.view.rig.follow(this.view.trains.trainCenter(tr), tr.flipped ? pose.forward.clone().negate() : pose.forward, 0.9);
-      }
-    }
-    this.view.frame(dt);
+    const gameDt = dt * this.speed;
+    this.world.tick(gameDt);
+    this.updateFollow(dt);
+    this.view.frame(dt, gameDt);
     this.updateLabels();
 
     this.hudTimer += dt;
-    if (this.hudTimer > 0.2) {
+    if (this.hudTimer > 0.25) {
       this.hudTimer = 0;
       this.hud.update(this.world);
-      if (this.selection?.kind === 'train' || this.selection?.kind === 'station') this.refreshInspector();
-      if (this.tool === 'train') this.hud.setTrainKind(this.trainKind, this.world);
+      this.hud.setWeather(this.weatherReadout());
+      const k = this.selection?.kind;
+      if (k === 'train' || k === 'station' || k === 'vehicle' || k === 'facility' || k === 'tile') this.refreshInspector();
     }
     this.saveTimer += dt;
     if (this.saveTimer > 20) {
@@ -686,6 +745,19 @@ export class App {
     return el;
   }
 
+  private place(key: string, cls: string, p: Vector3, text: string, html = false): boolean {
+    const s = this.view.project(p);
+    if (!s.visible) return false;
+    const el = this.label(key, cls);
+    if (el.dataset.text !== text) {
+      el.dataset.text = text;
+      if (html) el.innerHTML = text;
+      else el.textContent = text;
+    }
+    el.style.transform = `translate(${s.x}px, ${s.y}px) translate(-50%, -100%)`;
+    return true;
+  }
+
   private updateLabels(): void {
     const w = this.world;
     const rig = this.view.rig;
@@ -697,31 +769,32 @@ export class App {
       for (const t of w.towns) {
         w.tileTop(t.center, p);
         p.addScaledVector(p.clone().normalize(), 0.28);
-        const s = this.view.project(p);
-        if (!s.visible) continue;
         const key = `town:${t.id}`;
-        used.add(key);
-        const el = this.label(key, 'town-label');
-        const text = `${t.name}<small>${TIER_LABEL[townTier(t.pop)]} · ${fmt(t.pop)}</small>`;
-        if (el.dataset.text !== text) {
-          el.dataset.text = text;
-          el.innerHTML = text;
-        }
-        el.style.transform = `translate(${s.x}px, ${s.y}px) translate(-50%, -100%)`;
+        if (this.place(key, 'town-label', p, `${t.name}<small>${TIER_LABEL[townTier(t.pop)]} · ${fmt(t.pop)}</small>`, true)) used.add(key);
       }
     }
     if (showStations) {
       for (const st of w.stations.values()) {
         w.tileTop(st.tile, p);
         p.addScaledVector(p.clone().normalize(), 0.16);
-        const s = this.view.project(p);
-        if (!s.visible) continue;
         const key = `st:${st.tile}`;
-        used.add(key);
-        const el = this.label(key, 'station-label');
-        const text = `${st.name} · ${Math.floor(st.waiting)} 人候車`;
-        if (el.textContent !== text) el.textContent = text;
-        el.style.transform = `translate(${s.x}px, ${s.y}px) translate(-50%, -100%)`;
+        if (this.place(key, 'station-label', p, `${st.name} · ${Math.floor(st.waiting)} 人候車`)) used.add(key);
+      }
+      for (const a of w.traffic.airports) {
+        p.copy(a.start).add(a.end).normalize().multiplyScalar(PLANET_RADIUS + a.ground + 0.12);
+        const key = `ap:${a.id}`;
+        if (this.place(key, 'place-label', p, `✈ ${a.name}`)) used.add(key);
+      }
+    }
+    // 跟拍中的交通工具顯示名牌
+    const f = this.follow;
+    if (f?.kind === 'vehicle') {
+      const v = w.traffic.vehicle(f.id);
+      const c = this.view.traffic.centerOf(f.id);
+      if (v && c && v.visible) {
+        c.addScaledVector(c.clone().normalize(), v.kind === 'balloon' ? 0.12 : 0.08);
+        const key = `veh:${v.id}`;
+        if (this.place(key, 'vehicle-label', c, v.name)) used.add(key);
       }
     }
     for (const [key, el] of this.labelEls) {
@@ -730,15 +803,17 @@ export class App {
     }
   }
 
-  private showFare(tile: number, amount: number): void {
+  private showArrival(tile: number, count: number): void {
+    if (count <= 0) return;
     const p = this.world.tileTop(tile, new Vector3());
     p.addScaledVector(p.clone().normalize(), 0.2);
     const s = this.view.project(p);
-    if (!s.visible || this.view.rig.zoom < 0.3) return;
-    const el = h('div', { class: 'fare' }, `+$${fmt(amount)}`);
+    if (!s.visible || this.view.rig.zoom < 0.45) return;
+    const el = h('div', { class: 'fare' }, `+${fmt(count)} 位旅客`);
     el.style.transform = `translate(${s.x}px, ${s.y}px) translate(-50%, -100%)`;
     this.hud.labels.append(el);
     setTimeout(() => el.remove(), 1400);
-    if (this.view.rig.zoom > 0.55 && this.world.sphere.tiles[tile].center.dot(this.view.rig.focus) > 0.97) this.sound.coin();
+    if (this.view.rig.zoom > 0.6 && this.world.sphere.tiles[tile].center.dot(this.view.rig.focus) > 0.985) this.sound.coin();
   }
 }
+

@@ -41,6 +41,8 @@ export class RailGeometry {
   private midCache = new Map<number, Vector3>();
   /** 地塊中心之間的平均距離（世界單位） */
   readonly tileSpacing: number;
+  /** 運河地塊（鐵路以橋樑跨越） */
+  canal: Uint8Array | null = null;
 
   constructor(
     readonly sphere: HexSphere,
@@ -51,6 +53,7 @@ export class RailGeometry {
   }
 
   kind(tile: number): TrackKind {
+    if (this.canal?.[tile]) return 'bridge';
     const t = this.terrain[tile];
     if (t.biome === 'ice') return 'blocked';
     if (t.level < 0) return 'bridge';

@@ -6,7 +6,6 @@ import {
   InstancedMesh,
   Matrix4,
   Mesh,
-  MeshBasicMaterial,
   MeshStandardMaterial,
   Quaternion,
   Vector3,
@@ -223,38 +222,5 @@ export class TrackLayer {
       if (covered) continue;
       sleepers.push(new Matrix4().compose(tmp.clone(), surfaceQuaternion(tmp, tan, q).clone(), new Vector3(1, 1, 1)));
     }
-  }
-}
-
-/** 鋪軌預覽：沿規劃路線的半透明色帶 */
-export class TrackPreview {
-  readonly mesh: Mesh;
-  private mat = new MeshBasicMaterial({ color: COLORS.ghost, transparent: true, opacity: 0.55, depthWrite: false, vertexColors: false });
-
-  constructor(public world: World) {
-    this.mesh = new Mesh(new BufferGeometry(), this.mat);
-    this.mesh.renderOrder = 5;
-    this.mesh.visible = false;
-  }
-
-  show(tiles: number[] | null, ok: boolean): void {
-    if (!tiles || tiles.length < 2) {
-      this.mesh.visible = false;
-      return;
-    }
-    const w = this.world;
-    const strip = new Strip();
-    for (let i = 0; i < tiles.length; i++) {
-      const from = i > 0 ? tiles[i - 1] : CENTER;
-      const to = i < tiles.length - 1 ? tiles[i + 1] : CENTER;
-      if (from === CENTER && to === CENTER) continue;
-      const piece = w.geo.piece(tiles[i], from, to);
-      const fr = frames(piece.points.map((p) => p.clone().multiplyScalar(1 + 0.004 / PLANET_RADIUS)));
-      extrude(strip, fr, [[-0.07, 0.02], [0.07, 0.02]], COLORS.ghost);
-    }
-    this.mesh.geometry.dispose();
-    this.mesh.geometry = strip.geometry();
-    this.mat.color.copy(ok ? new Color('#fff6d6') : COLORS.ghostBad);
-    this.mesh.visible = true;
   }
 }

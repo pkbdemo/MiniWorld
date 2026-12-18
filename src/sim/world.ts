@@ -5,20 +5,18 @@ import { GRID_FREQUENCY, MAX_TRACK_LEVEL } from '../world/constants';
 import { buildHexSphere, type HexSphere } from '../world/hexsphere';
 import { RailGeometry, RailNetwork } from '../world/rail';
 import { BIOME_LABEL, generateTerrain, isWater, type TileTerrain } from '../world/terrain';
-import { GOALS, type Goal } from './goals';
+import { Facilities, type FacilityKind } from './facilities';
 import { makeTownName, makeTrainName } from './names';
-import type { TrackPlan } from './pathfind';
+import { RailPlanner } from './planner';
+import { Traffic, type TrafficSave } from './traffic';
 import { Train } from './train';
 import {
   DAY_SECONDS,
   DWELL_SECONDS,
-  REFUND_RATE,
-  START_MONEY,
-  STATION_COST,
+  RESERVE,
   STATION_RADIUS,
   TIER_LABEL,
   TRAIN_SPECS,
-  TREE_COST,
   townTier,
   type LogEntry,
   type LogTone,
@@ -26,6 +24,7 @@ import {
   type Town,
   type TrainKind,
 } from './types';
+import { Weather, sunDirection } from './weather';
 
 export interface WorldEvents extends Record<string, unknown> {
   rail: void;
@@ -33,16 +32,11 @@ export interface WorldEvents extends Record<string, unknown> {
   towns: void;
   trees: void;
   trains: void;
+  traffic: void;
+  facilities: void;
   log: LogEntry;
-  toast: { text: string; tone: LogTone };
-  fare: { tile: number; amount: number };
-  goal: Goal;
+  arrive: { tile: number; count: number };
   day: number;
-}
-
-export interface ActionResult {
-  ok: boolean;
-  message?: string;
 }
 
 const SLOTS_PER_TILE = 6;
@@ -63,6 +57,10 @@ function terrainFor(seed: string) {
   return entry;
 }
 
+/**
+ * 一顆自己運轉的星球：城鎮依鐵路服務成長，鐵道公司自動延伸路網，
+ * 天氣、船隻、飛機與各種設施都在背後持續演化。玩家只負責觀察。
+ */
 export class World {
   readonly events = new Emitter<WorldEvents>();
   readonly sphere: HexSphere;
@@ -75,13 +73,21 @@ export class World {
   readonly tileTown: Int16Array;
   /** 每格樹木數量 */
   readonly trees: Uint8Array;
+  /** 每格保留用途（設施、機場、港口），不可鋪軌、不可蓋房 */
+  readonly reserved: Uint8Array;
+  /** 運河地塊 */
+  readonly canal: Uint8Array;
   trains: Train[] = [];
-  money = START_MONEY;
   /** 遊戲時間（秒） */
   time = DAY_SECONDS * 0.3;
-  goalsDone = new Set<string>();
   log: LogEntry[] = [];
-  stats = { passengers: 0, earned: 0 };
+  stats = { passengers: 0 };
+  /** 太陽方向（每個 tick 更新） */
+  readonly sunDir = new Vector3();
+  readonly weather: Weather;
+  readonly traffic: Traffic;
+  readonly facilities: Facilities;
+  readonly planner: RailPlanner;
   private nextTrainIndex = 0;
   private trainIdSeq = 1;
   private passengerClock = 0;
@@ -91,14 +97,32 @@ export class World {
     this.sphere = sphere;
     this.terrain = terrain;
     this.geo = new RailGeometry(sphere, terrain);
-    this.tileTown = new Int16Array(sphere.tiles.length).fill(-1);
+    const N = sphere.tiles.length;
+    this.tileTown = new Int16Array(N).fill(-1);
     this.trees = Uint8Array.from(terrain.map((t) => t.trees));
+    this.reserved = new Uint8Array(N);
+    this.canal = new Uint8Array(N);
+    this.geo.canal = this.canal;
+    sunDirection(this.time, this.sunDir);
+    this.weather = new Weather(sphere, terrain, seed);
+    this.traffic = new Traffic(this);
+    this.facilities = new Facilities(this);
+    this.planner = new RailPlanner(this);
   }
 
   static create(seed: string): World {
     const w = new World(seed);
     w.seedTowns();
-    w.addLog(`新星球「${seed}」誕生了。這裡有 ${w.towns.length} 座小村落等著鐵路到來。`, 'milestone');
+    w.traffic.buildCanals(2);
+    w.planner.bootstrap();
+    w.traffic.expand(true);
+    w.facilities.expand(true);
+    w.weather.initialize(w.time);
+    w.addLog(
+      `新星球「${seed}」誕生了：${w.towns.length} 座城鎮、${w.stations.size} 座車站、${w.traffic.airports.length} 座機場、${w.traffic.ports.length} 座港口。`,
+      'milestone'
+    );
+    if (w.traffic.canals.length) w.addLog(`地峽上開鑿了 ${w.traffic.canals.length} 條運河，船隻可以抄近路。`, 'info');
     return w;
   }
 
@@ -171,6 +195,7 @@ export class World {
     const t = this.terrain[tile];
     if (t.level < 0 || t.level > MAX_TRACK_LEVEL) return false;
     if (t.biome === 'snow' || t.biome === 'rock' || t.biome === 'ice') return false;
+    if (this.reserved[tile] !== RESERVE.none || this.canal[tile]) return false;
     return this.tileTown[tile] < 0 && !this.net.hasTrack(tile) && !this.stations.has(tile);
   }
 
@@ -201,9 +226,7 @@ export class World {
           for (const cand of hop) {
             if (!this.townable(cand)) continue;
             const score =
-              tiles[cand].center.angleTo(centerPos) * 40 +
-              Math.abs(this.terrain[cand].level - centerLevel) * 0.8 +
-              (cand === nb ? 0 : 1.5);
+              tiles[cand].center.angleTo(centerPos) * 40 + Math.abs(this.terrain[cand].level - centerLevel) * 0.8 + (cand === nb ? 0 : 1.5);
             if (score < bestScore) {
               bestScore = score;
               best = cand;
@@ -259,27 +282,32 @@ export class World {
     for (const s of this.stations.values()) s.towns = this.townsNear(s.tile);
   }
 
-  // ───────────────────────── 建造動作 ─────────────────────────
+  /** 方向 p 附近（約四格內）最近的城鎮 */
+  nearestTown(p: Vector3): Town | null {
+    let best: Town | null = null;
+    let bestAngle = 0.25;
+    for (const t of this.towns) {
+      const a = this.sphere.tiles[t.center].center.angleTo(p);
+      if (a < bestAngle) {
+        bestAngle = a;
+        best = t;
+      }
+    }
+    return best;
+  }
 
-  /** 鋪軌時不可穿越的地塊（城鎮、車站以外的地塊都可） */
-  isTrackBlocked = (tile: number): boolean => this.tileTown[tile] >= 0;
+  // ───────────────────────── 建設（由鐵道公司呼叫） ─────────────────────────
 
-  buildTrack(plan: TrackPlan): ActionResult {
-    if (plan.newLinks.length === 0) return { ok: false, message: '這段路線已經有鐵軌了' };
-    if (plan.tiles.some((t) => this.isTrackBlocked(t))) return { ok: false, message: '鐵軌不能穿過城鎮' };
-    if (plan.cost > this.money) return { ok: false, message: `資金不足（需要 $${plan.cost}）` };
-    for (const [a, b] of plan.newLinks) {
-      this.net.connect(a, b);
+  /** 鋪軌時不可穿越的地塊：城鎮與保留地 */
+  isTrackBlocked = (tile: number): boolean => this.tileTown[tile] >= 0 || this.reserved[tile] !== RESERVE.none;
+
+  addTrack(a: number, b: number): void {
+    this.net.connect(a, b);
+    if (this.trees[a] || this.trees[b]) {
       this.trees[a] = 0;
       this.trees[b] = 0;
+      this.events.emit('trees', undefined);
     }
-    this.money -= plan.cost;
-    if (plan.bridges > 0 && !this.goalsDone.has('bridge')) this.addLog('跨海大橋完工！小火車可以渡海了。', 'good');
-    if (plan.tunnels > 0 && !this.goalsDone.has('tunnel')) this.addLog('山岳隧道貫通，穿山而過的鐵路誕生。', 'good');
-    this.events.emit('rail', undefined);
-    this.events.emit('trees', undefined);
-    this.checkGoals();
-    return { ok: true };
   }
 
   stationBlocker(tile: number): string | null {
@@ -289,40 +317,28 @@ export class World {
     for (const nb of this.sphere.tiles[tile].neighbors) {
       if (this.stations.has(nb)) return '離另一座車站太近了';
     }
-    if (this.money < STATION_COST) return `資金不足（需要 $${STATION_COST}）`;
     return null;
   }
 
-  buildStation(tile: number): ActionResult {
-    const block = this.stationBlocker(tile);
-    if (block) return { ok: false, message: block };
+  addStation(tile: number): Station | null {
+    if (this.stationBlocker(tile)) return null;
     const towns = this.townsNear(tile);
     const station: Station = { tile, name: this.stationName(tile, towns), waiting: 0, towns, served: 0 };
     this.stations.set(tile, station);
-    this.money -= STATION_COST;
-    this.addLog(
-      towns.length > 0
-        ? `「${station.name}」啟用，服務 ${towns.map((t) => this.towns[t].name).join('、')}。`
-        : `「${station.name}」啟用。附近沒有城鎮，暫時不會有旅客。`,
-      'info'
-    );
     this.events.emit('stations', undefined);
-    this.checkGoals();
-    return { ok: true };
+    return station;
   }
 
   private stationName(tile: number, towns: number[]): string {
     const names = new Set([...this.stations.values()].map((s) => s.name));
     const tiles = this.sphere.tiles;
     if (towns.length > 0) {
-      const town = this.towns[
-        towns.reduce((a, b) =>
-          tiles[this.towns[a].center].center.angleTo(tiles[tile].center) <=
-          tiles[this.towns[b].center].center.angleTo(tiles[tile].center)
-            ? a
-            : b
-        )
-      ];
+      const town =
+        this.towns[
+          towns.reduce((a, b) =>
+            tiles[this.towns[a].center].center.angleTo(tiles[tile].center) <= tiles[this.towns[b].center].center.angleTo(tiles[tile].center) ? a : b
+          )
+        ];
       const base = `${town.name}站`;
       if (!names.has(base)) return base;
       const dir = compassDirection(tiles[town.center].center, tiles[tile].center);
@@ -335,120 +351,19 @@ export class World {
     return `${label}${n}號站`;
   }
 
-  buyTrain(stationTile: number, kind: TrainKind): ActionResult {
-    const spec = TRAIN_SPECS[kind];
-    const station = this.stations.get(stationTile);
-    if (!station) return { ok: false, message: '請點選一座車站' };
-    if (!this.isTrainUnlocked(kind)) return { ok: false, message: `累計載客 ${spec.unlockPassengers.toLocaleString()} 人次後解鎖${spec.label}` };
-    if (this.money < spec.cost) return { ok: false, message: `資金不足（需要 $${spec.cost}）` };
-    if (this.trains.some((t) => t.state !== 'moving' && t.station === stationTile)) {
-      return { ok: false, message: '月台上已經有列車，等它出發再加開吧' };
-    }
+  addTrain(stationTile: number, kind: TrainKind): Train | null {
+    if (!this.stations.has(stationTile)) return null;
     const train = new Train(this.trainIdSeq++, kind, makeTrainName(this.nextTrainIndex++), stationTile);
-    if (!train.placeAt(this.geo, this.net, stationTile)) return { ok: false, message: '這座車站沒有連接鐵軌' };
+    if (!train.placeAt(this.geo, this.net, stationTile)) return null;
     this.trains.push(train);
-    this.money -= spec.cost;
     train.lastVisit.set(stationTile, this.time);
-    this.addLog(`${spec.label}「${train.name}」從${station.name}出發了！`, 'good');
     this.events.emit('trains', undefined);
-    this.checkGoals();
-    return { ok: true };
+    return train;
   }
 
-  treeBlocker(tile: number): string | null {
-    const t = this.terrain[tile];
-    if (t.level < 0 || t.level > MAX_TRACK_LEVEL || t.biome === 'snow' || t.biome === 'ice') return '這裡種不了樹';
-    if (this.net.hasTrack(tile) || this.tileTown[tile] >= 0) return '這裡已經有建設了';
-    if (this.trees[tile] >= 7) return '這裡已經是茂密的森林';
-    if (this.money < TREE_COST * 3) return '資金不足';
-    return null;
-  }
-
-  plantTrees(tile: number): ActionResult {
-    const block = this.treeBlocker(tile);
-    if (block) return { ok: false, message: block };
-    this.trees[tile] = Math.min(7, this.trees[tile] + 3);
-    this.money -= TREE_COST * 3;
-    this.events.emit('trees', undefined);
-    return { ok: true };
-  }
-
-  /** 拆除地塊上的車站與鐵軌（退回一半費用） */
-  demolish(tile: number): ActionResult {
-    const hasStation = this.stations.has(tile);
-    const conns = this.net.connections(tile);
-    if (!hasStation && conns.length === 0) return { ok: false, message: '這裡沒有可以拆除的設施' };
-    let refund = 0;
-    if (hasStation) {
-      refund += STATION_COST * REFUND_RATE;
-      this.stations.delete(tile);
-      this.events.emit('stations', undefined);
-    }
-    // 只有車站時先拆車站；再點一次才拆鐵軌
-    if (!hasStation) {
-      for (const nb of conns) {
-        refund += this.geo.tileCost(nb, tile) * REFUND_RATE;
-        this.net.disconnect(tile, nb);
-      }
-      for (const nb of conns) {
-        if (this.stations.has(nb) && !this.net.hasTrack(nb)) this.stations.delete(nb);
-      }
-      this.events.emit('rail', undefined);
-      this.events.emit('stations', undefined);
-      // 列車：還在軌道上的重新規劃，壓到被拆軌道的列車收回車庫
-      const removed: Train[] = [];
-      this.trains = this.trains.filter((tr) => {
-        if (!tr.routeValid(this.net)) {
-          if (tr.occupies(tile) || conns.some((nb) => tr.occupies(nb) && !this.net.hasTrack(nb))) {
-            removed.push(tr);
-            return false;
-          }
-        }
-        return true;
-      });
-      for (const tr of removed) {
-        refund += TRAIN_SPECS[tr.kind].cost * REFUND_RATE;
-        this.addLog(`「${tr.name}」所在的鐵軌被拆除，列車已收回車庫。`, 'warn');
-      }
-      for (const tr of this.trains) {
-        if (!tr.routeValid(this.net)) this.haltForReplan(tr);
-      }
-      if (removed.length > 0) this.events.emit('trains', undefined);
-    }
-    this.money += Math.round(refund);
-    return { ok: true, message: `退回 $${Math.round(refund)}` };
-  }
-
-  removeTrain(id: number): ActionResult {
-    const tr = this.trains.find((t) => t.id === id);
-    if (!tr) return { ok: false };
+  retireTrain(tr: Train): void {
     this.trains = this.trains.filter((t) => t !== tr);
-    const refund = Math.round(TRAIN_SPECS[tr.kind].cost * REFUND_RATE);
-    this.money += refund;
-    this.addLog(`「${tr.name}」退役了。`, 'info');
     this.events.emit('trains', undefined);
-    return { ok: true, message: `退回 $${refund}` };
-  }
-
-  /** 路線被切斷時：保留車身所在段，讓列車就地停下重新規劃 */
-  private haltForReplan(tr: Train): void {
-    // 移除車頭之後失效的段
-    const keep: typeof tr.pieces = [];
-    let acc = 0;
-    for (const p of tr.pieces) {
-      const valid =
-        (p.from === -1 || this.net.isConnected(p.tile, p.from)) && (p.to === -1 || this.net.isConnected(p.tile, p.to));
-      if (!valid && acc >= tr.head) break;
-      keep.push(p);
-      acc += p.length;
-    }
-    tr.pieces = keep;
-    tr.head = Math.min(tr.head, acc);
-    tr.stopAt = null;
-    tr.speed = 0;
-    tr.state = 'idle';
-    tr.dwellLeft = 0.5;
-    tr.destination = null;
   }
 
   // ───────────────────────── 模擬 ─────────────────────────
@@ -456,6 +371,9 @@ export class World {
   tick(dt: number): void {
     const prevDay = this.day;
     this.time += dt;
+    sunDirection(this.time, this.sunDir);
+    this.weather.tick(dt, this.time, this.sunDir);
+    this.planner.tick(dt);
     // 旅客累積
     this.passengerClock += dt;
     if (this.passengerClock >= 0.5) {
@@ -468,6 +386,8 @@ export class World {
     for (let s = 0; s < steps; s++) {
       for (const tr of this.trains) this.updateTrain(tr, sub);
     }
+    this.traffic.tick(dt);
+    this.facilities.update(dt);
     if (this.day !== prevDay) this.onNewDay();
   }
 
@@ -477,7 +397,9 @@ export class World {
     for (const s of this.stations.values()) {
       let rate = 0;
       for (const t of s.towns) rate += this.towns[t].pop / 380 / (stationsPerTown.get(t) ?? 1);
-      s.waiting = Math.min(400, s.waiting + rate * dt);
+      // 大雨大雪時出門的人少一點
+      const weather = 1 - this.weather.precip[s.tile] * 0.35;
+      s.waiting = Math.min(400, s.waiting + rate * weather * dt);
     }
   }
 
@@ -530,21 +452,17 @@ export class World {
     tr.station = tile;
     tr.lastVisit.set(tile, this.time);
     if (tr.passengers > 0) {
-      const fare = Math.round(tr.passengers * (1 + tr.tripTiles * 0.22));
-      this.money += fare;
       this.stats.passengers += tr.passengers;
-      this.stats.earned += fare;
       station.served += tr.passengers;
       for (const t of station.towns) this.towns[t].activity += tr.passengers;
-      this.events.emit('fare', { tile, amount: fare });
+      this.events.emit('arrive', { tile, count: tr.passengers });
       for (const kind of ['electric', 'bullet'] as TrainKind[]) {
         const need = TRAIN_SPECS[kind].unlockPassengers;
         if (this.stats.passengers >= need && this.stats.passengers - tr.passengers < need) {
-          this.addLog(`累計載客突破 ${need.toLocaleString()} 人次，${TRAIN_SPECS[kind].label}解鎖了！`, 'milestone');
+          this.addLog(`累計載客突破 ${need.toLocaleString()} 人次，鐵道公司開始引進${TRAIN_SPECS[kind].label}。`, 'milestone');
         }
       }
       tr.passengers = 0;
-      this.checkGoals();
     }
   }
 
@@ -554,7 +472,7 @@ export class World {
       const demand = Math.max(25, town.pop * 0.05);
       const service = Math.min(1.5, town.activity / demand);
       const before = townTier(town.pop);
-      let rate = 0.002 + 0.09 * service;
+      let rate = 0.004 + 0.09 * service;
       if (service < 0.05 && town.pop > 600) rate = 0;
       town.pop = town.pop * (1 + rate);
       town.lastActivity = town.activity;
@@ -567,25 +485,10 @@ export class World {
       }
     }
     if (changed) this.refreshStationTowns();
+    if (this.traffic.expand(false)) this.events.emit('traffic', undefined);
+    if (this.facilities.expand(false)) this.events.emit('facilities', undefined);
     this.events.emit('towns', undefined);
     this.events.emit('day', this.day);
-    this.checkGoals();
-  }
-
-  checkGoals(): void {
-    // 任務依序顯示，但任何一項達成都會立即發放獎勵，避免卡關
-    for (const g of GOALS) {
-      if (this.goalsDone.has(g.id)) continue;
-      if (!g.check(this)) continue;
-      this.goalsDone.add(g.id);
-      this.money += g.reward;
-      this.addLog(`任務完成：${g.title}（獎勵 $${g.reward}）`, 'milestone');
-      this.events.emit('goal', g);
-    }
-  }
-
-  currentGoal(): Goal | null {
-    return GOALS.find((g) => !this.goalsDone.has(g.id)) ?? null;
   }
 
   addLog(text: string, tone: LogTone): void {
@@ -599,16 +502,17 @@ export class World {
 
   serialize(): SaveData {
     return {
-      v: 2,
+      v: 3,
       seed: this.seed,
       time: this.time,
-      money: Math.round(this.money),
       edges: this.net.edges(),
       stations: [...this.stations.values()].map((s) => ({ tile: s.tile, name: s.name, waiting: Math.round(s.waiting), served: s.served })),
       towns: this.towns.map((t) => ({ name: t.name, center: t.center, tiles: t.tiles, pop: Math.round(t.pop), activity: Math.round(t.activity) })),
       trees: encodeBytes(this.trees),
+      snow: encodeBytes(this.weather.snowBytes()),
       trains: this.trains.map((t) => ({ kind: t.kind, name: t.name, station: t.station ?? t.headTile })),
-      goals: [...this.goalsDone],
+      traffic: this.traffic.serialize(),
+      facilities: this.facilities.serialize(),
       log: this.log.slice(-30),
       stats: { ...this.stats },
       trainIndex: this.nextTrainIndex,
@@ -616,13 +520,10 @@ export class World {
   }
 
   static deserialize(data: SaveData): World {
-    if (data.v !== 2) throw new Error('不支援的存檔版本');
+    if (data.v !== 3) throw new Error('不支援的存檔版本');
     const w = new World(data.seed);
     w.time = data.time;
-    w.money = data.money;
-    for (const [a, b] of data.edges) {
-      if (w.sphere.tiles[a]?.neighbors.includes(b)) w.net.connect(a, b);
-    }
+    sunDirection(w.time, w.sunDir);
     for (const t of data.towns) {
       const town: Town = { id: w.towns.length, name: t.name, center: t.center, tiles: [], pop: t.pop, activity: t.activity, lastActivity: 0 };
       w.towns.push(town);
@@ -633,13 +534,19 @@ export class World {
         }
       }
     }
+    // 運河要在鐵軌之前恢復（決定橋樑）
+    w.traffic.restore({ ...data.traffic, airports: [], ports: [] });
+    for (const [a, b] of data.edges) {
+      if (w.sphere.tiles[a]?.neighbors.includes(b)) w.net.connect(a, b);
+    }
+    w.traffic.restore({ canals: [], airports: data.traffic.airports, ports: data.traffic.ports });
     const trees = decodeBytes(data.trees);
     if (trees.length === w.trees.length) w.trees.set(trees);
     for (const s of data.stations) {
       if (!w.net.hasTrack(s.tile)) continue;
       w.stations.set(s.tile, { tile: s.tile, name: s.name, waiting: s.waiting, served: s.served, towns: w.townsNear(s.tile) });
     }
-    w.goalsDone = new Set(data.goals);
+    w.facilities.restore(data.facilities ?? []);
     w.log = data.log ?? [];
     w.stats = { ...w.stats, ...data.stats };
     w.nextTrainIndex = data.trainIndex ?? data.trains.length;
@@ -652,6 +559,8 @@ export class World {
         w.trains.push(train);
       }
     }
+    w.weather.initialize(w.time);
+    w.weather.restoreSnow(decodeBytes(data.snow ?? ''));
     return w;
   }
 
@@ -662,18 +571,19 @@ export class World {
 }
 
 export interface SaveData {
-  v: 2;
+  v: 3;
   seed: string;
   time: number;
-  money: number;
   edges: [number, number][];
   stations: { tile: number; name: string; waiting: number; served: number }[];
   towns: { name: string; center: number; tiles: number[]; pop: number; activity: number }[];
   trees: string;
+  snow?: string;
   trains: { kind: TrainKind; name: string; station: number }[];
-  goals: string[];
+  traffic: TrafficSave;
+  facilities?: { kind: FacilityKind; tile: number; town: number }[];
   log: LogEntry[];
-  stats: { passengers: number; earned: number };
+  stats: { passengers: number };
   trainIndex: number;
 }
 

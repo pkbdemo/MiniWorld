@@ -2,7 +2,6 @@ export type TrainKind = 'steam' | 'electric' | 'bullet';
 
 export interface TrainSpec {
   label: string;
-  cost: number;
   /** 世界單位 / 秒 */
   speed: number;
   capacity: number;
@@ -15,7 +14,6 @@ export interface TrainSpec {
 export const TRAIN_SPECS: Record<TrainKind, TrainSpec> = {
   steam: {
     label: '蒸汽小火車',
-    cost: 400,
     speed: 0.5,
     capacity: 48,
     cars: 3,
@@ -24,7 +22,6 @@ export const TRAIN_SPECS: Record<TrainKind, TrainSpec> = {
   },
   electric: {
     label: '電聯車',
-    cost: 950,
     speed: 0.82,
     capacity: 110,
     cars: 4,
@@ -33,7 +30,6 @@ export const TRAIN_SPECS: Record<TrainKind, TrainSpec> = {
   },
   bullet: {
     label: '子彈列車',
-    cost: 2200,
     speed: 1.3,
     capacity: 180,
     cars: 5,
@@ -48,17 +44,15 @@ export const TRAIN_KINDS: TrainKind[] = ['steam', 'electric', 'bullet'];
 export const CAR_LENGTH = 0.15;
 export const CAR_GAP = 0.018;
 
-export const STATION_COST = 120;
-export const TREE_COST = 5;
-/** 拆除退款比例 */
-export const REFUND_RATE = 0.5;
-export const START_MONEY = 2200;
 /** 一個星球日的長度（遊戲秒） */
 export const DAY_SECONDS = 80;
 /** 列車停站時間（遊戲秒） */
 export const DWELL_SECONDS = 2.6;
 /** 車站服務半徑（地塊步數） */
 export const STATION_RADIUS = 2;
+/** 一年有幾個星球日（四季循環） */
+export const YEAR_DAYS = 8;
+export const SEASON_LABEL = ['春', '夏', '秋', '冬'] as const;
 
 export type TownTier = 0 | 1 | 2 | 3;
 export const TIER_LABEL = ['村', '鎮', '市', '都會'] as const;
@@ -100,3 +94,6 @@ export interface LogEntry {
   text: string;
   tone: LogTone;
 }
+
+/** 地塊保留用途（不可鋪軌、不可蓋房） */
+export const RESERVE = { none: 0, facility: 1, airport: 2, port: 3 } as const;
