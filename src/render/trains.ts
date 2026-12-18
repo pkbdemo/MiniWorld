@@ -231,8 +231,8 @@ export class TrainLayer {
       pos,
       vel: up.multiplyScalar(0.07).add(drift).addScaledVector(pose.forward, -tr.speed * 0.25),
       age: 0,
-      life: 1.6 + Math.random() * 0.8,
-      size: 0.011 + Math.random() * 0.006,
+      life: 1.1 + Math.random() * 0.6,
+      size: 0.009 + Math.random() * 0.005,
     });
   }
 
@@ -245,7 +245,7 @@ export class TrainLayer {
       p.pos.addScaledVector(p.vel, dt);
       p.vel.multiplyScalar(1 - dt * 0.8);
       const t = p.age / p.life;
-      const size = p.size * (1 + t * 2.2) * (t > 0.75 ? (1 - t) / 0.25 : 1);
+      const size = p.size * (1 + t * 1.5) * (t > 0.75 ? (1 - t) / 0.25 : 1);
       s.setScalar(size);
       m.compose(p.pos, this.q, s);
       this.smoke.setMatrixAt(n++, m);
