@@ -76,7 +76,7 @@ export function syncWeatherUniforms(weather: Weather, lastVersion: number, time:
 
 const PUFF_MAX = 480;
 
-/** 每個雲團由一群蓬鬆的低多邊形雲朵組成；風暴雲較大、較暗、較低 */
+/** 每個雲團由一群蓬鬆的低多邊形雲朵組成；風暴雲較大、略帶灰藍、較低 */
 export class CloudLayer {
   readonly mesh: InstancedMesh;
   private mat: MeshStandardMaterial;
@@ -85,7 +85,7 @@ export class CloudLayer {
 
   constructor() {
     const geo = new IcosahedronGeometry(1, 1);
-    this.mat = new MeshStandardMaterial({ color: '#ffffff', roughness: 1, flatShading: true, transparent: true, depthWrite: false, emissive: new Color('#7d8db0'), emissiveIntensity: 0.22 });
+    this.mat = new MeshStandardMaterial({ color: '#ffffff', roughness: 1, flatShading: true, transparent: true, depthWrite: false, emissive: new Color('#a9b8d6'), emissiveIntensity: 0.3 });
     this.mat.onBeforeCompile = (shader) => {
       shader.uniforms.uFocus = this.uFocus;
       shader.uniforms.uHole = this.uHole;
@@ -130,7 +130,7 @@ gl_FragColor.a *= mix( 0.12, 1.0, smoothstep( uHole * 0.45, uHole * 1.25, perp )
     this.mesh.instanceMatrix.needsUpdate = true;
     if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
     // 中景時雲略為透明，近景只剩鏡頭附近淡出的效果
-    this.mat.opacity = MathUtils.lerp(0.92, 0.55, MathUtils.smoothstep(zoom, 0.25, 0.6));
+    this.mat.opacity = MathUtils.lerp(0.9, 0.42, MathUtils.smoothstep(zoom, 0.25, 0.6));
   }
 
   private addCell(c: WeatherCell, k: number, n: number, col: Color): number {
@@ -154,7 +154,7 @@ gl_FragColor.a *= mix( 0.12, 1.0, smoothstep( uHole * 0.45, uHole * 1.25, perp )
       _s.set(size * 1.25, size * (c.storm ? 0.62 : 0.72), size);
       _m.compose(_p, _q, _s);
       this.mesh.setMatrixAt(n, _m);
-      if (c.storm) col.setRGB(0.6, 0.63, 0.7).lerp(new Color(0.45, 0.47, 0.54), k * 0.6);
+      if (c.storm) col.setRGB(0.86, 0.89, 0.95).lerp(new Color(0.74, 0.78, 0.86), k * 0.6);
       else col.setRGB(1, 1, 1);
       this.mesh.setColorAt(n, col);
       n++;

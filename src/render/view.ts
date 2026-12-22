@@ -13,6 +13,7 @@ import {
   type Mesh,
 } from 'three';
 import type { World } from '../sim/world';
+import { CAR_LENGTH } from '../sim/types';
 import { PLANET_RADIUS } from '../world/constants';
 import { nearestTile } from '../world/hexsphere';
 import { CameraRig } from './camera';
@@ -76,7 +77,7 @@ export class WorldView {
     this.renderer.outputColorSpace = SRGBColorSpace;
     container.appendChild(this.renderer.domElement);
 
-    this.rig = new CameraRig(container.clientWidth / Math.max(1, container.clientHeight));
+    this.rig = new CameraRig(container.clientWidth, container.clientHeight);
     this.scene.background = createBackdrop();
     this.scene.add(createStars(), this.lighting.group, createAtmosphere(), createOcean(), this.worldGroup);
     this.scene.add(this.smoke.mesh, this.clouds.mesh, this.shafts.group, this.precip.group);
@@ -162,7 +163,7 @@ export class WorldView {
     const h = this.container.clientHeight;
     this.renderer.setSize(w, h);
     this.postfx.setSize(w, h);
-    this.rig.setAspect(w / Math.max(1, h));
+    this.rig.setViewport(w, h);
   }
 
   /** 夜晚程度：0 白天、1 深夜 */
@@ -182,19 +183,19 @@ export class WorldView {
     const h = this.followAltitude ?? Math.max(0, tileSurfaceHeight(w.terrain[focusTile]));
     this.rig.surfaceHeight += (h - this.rig.surfaceHeight) * Math.min(1, dt * 4);
     this.rig.update(dt);
-    const extent = MathUtils.clamp(this.rig.viewExtent * 1.3, 1.6, 13);
-    this.lighting.update(w.sunDir, this.rig.target.clone().setLength(PLANET_RADIUS), extent);
+    const extent = MathUtils.clamp(this.rig.viewSpan * 1.3, 1.6, 13);
+    this.lighting.update(w.sunDir, this.rig.target.clone().setLength(PLANET_RADIUS), extent, this.rig.camera.position);
     this.trains.update(dt);
-    this.traffic.update(dt, gameDt, this.clock, (p) => this.nightAt(p));
+    this.traffic.update(dt, gameDt, this.clock, this.rig.zoom, (p) => this.nightAt(p));
     this.facilities.update(dt, gameDt);
     this.smoke.update(gameDt > 0 ? dt : 0);
-    this.clouds.update(w.weather, this.rig.zoom, this.rig.target, this.rig.viewExtent * 0.42);
+    this.clouds.update(w.weather, this.rig.zoom, this.rig.target, this.rig.viewSpan * 0.6);
     this.shafts.update(w, this.rig.zoom);
     const ground = Math.max(0, tileSurfaceHeight(w.terrain[focusTile]));
-    this.precip.update(gameDt > 0 ? dt : 0, w, this.rig.focus, this.rig.zoom, this.rig.viewExtent, ground);
+    this.precip.update(gameDt > 0 ? dt : 0, w, this.rig.focus, this.rig.zoom, this.rig.viewSpan, ground);
     const strength = this.tiltShift ? MathUtils.smoothstep(this.rig.zoom, 0.45, 0.95) : 0;
     this.postfx.enabled = this.tiltShift;
-    this.postfx.configure(strength, 0.5);
+    this.postfx.configure(strength, this.rig.focusY);
     this.postfx.render();
   }
 
@@ -249,14 +250,39 @@ export class WorldView {
     };
   }
 
-  private nearest(points: Iterable<[number, Vector3]>, clientX: number, clientY: number, radius: number): number | null {
+  /** 世界長度在某點投影到畫面上的像素數 */
+  private pixels(p: Vector3, size: number): number {
+    const cam = this.rig.camera;
+    const depth = Math.max(0.05, p.distanceTo(cam.position));
+    return (size / depth / (2 * Math.tan(MathUtils.degToRad(cam.fov / 2)))) * this.renderer.domElement.clientHeight;
+  }
+
+  /** 交通工具在畫面上佔據的圓形範圍（列車每節車廂一個），供標籤避讓 */
+  screenCircles(kind: 'train' | 'vehicle', id: number): { x: number; y: number; r: number }[] {
+    const pts: [Vector3, number][] = [];
+    if (kind === 'train') {
+      const tr = this.world.trains.find((t) => t.id === id);
+      for (const pose of tr?.poses ?? []) if (!pose.hidden) pts.push([pose.position, CAR_LENGTH * 0.5]);
+    } else {
+      const v = this.world.traffic.vehicle(id);
+      const c = this.traffic.centerOf(id);
+      if (v && c && v.visible) pts.push([c, this.traffic.radiusOf(v)]);
+    }
+    return pts.map(([p, r]) => {
+      const s = this.project(p);
+      return { x: s.x, y: s.y, r: this.pixels(p, r) };
+    });
+  }
+
+  /** 找出最靠近游標的物件；點選範圍至少 radius 像素，物件看起來更大時跟著變大 */
+  private nearest(points: Iterable<[number, Vector3, number]>, clientX: number, clientY: number, radius: number): number | null {
     let best: number | null = null;
-    let bestD = radius;
-    for (const [id, p] of points) {
+    let bestD = Infinity;
+    for (const [id, p, size] of points) {
       const s = this.project(p);
       if (!s.visible) continue;
       const d = Math.hypot(s.x - clientX, s.y - clientY);
-      if (d < bestD) {
+      if (d < bestD && d < Math.max(radius, this.pixels(p, size))) {
         bestD = d;
         best = id;
       }
@@ -266,8 +292,8 @@ export class WorldView {
 
   pickTrain(clientX: number, clientY: number): number | null {
     const w = this.world;
-    function* pts(): Generator<[number, Vector3]> {
-      for (const tr of w.trains) for (const pose of tr.poses) if (!pose.hidden) yield [tr.id, pose.position];
+    function* pts(): Generator<[number, Vector3, number]> {
+      for (const tr of w.trains) for (const pose of tr.poses) if (!pose.hidden) yield [tr.id, pose.position, CAR_LENGTH * 0.5];
     }
     return this.nearest(pts(), clientX, clientY, 22);
   }
@@ -275,18 +301,18 @@ export class WorldView {
   pickVehicle(clientX: number, clientY: number): number | null {
     const layer = this.traffic;
     const w = this.world;
-    function* pts(): Generator<[number, Vector3]> {
-      for (const v of w.traffic.vehicles) if (v.visible) yield [v.id, layer.centerOf(v.id)!];
+    function* pts(): Generator<[number, Vector3, number]> {
+      for (const v of w.traffic.vehicles) if (v.visible) yield [v.id, layer.centerOf(v.id)!, layer.radiusOf(v) * 0.8];
     }
     return this.nearest(pts(), clientX, clientY, 26);
   }
 
   pickFacility(clientX: number, clientY: number): number | null {
     const w = this.world;
-    function* pts(): Generator<[number, Vector3]> {
+    function* pts(): Generator<[number, Vector3, number]> {
       for (const f of w.facilities.list) {
         const t = w.terrain[f.tile];
-        yield [f.id, w.sphere.tiles[f.tile].center.clone().multiplyScalar(PLANET_RADIUS + Math.max(0, tileSurfaceHeight(t)) + 0.08)];
+        yield [f.id, w.sphere.tiles[f.tile].center.clone().multiplyScalar(PLANET_RADIUS + Math.max(0, tileSurfaceHeight(t)) + 0.12), 0.1];
       }
     }
     return this.nearest(pts(), clientX, clientY, 20);

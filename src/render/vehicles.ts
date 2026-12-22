@@ -6,6 +6,7 @@ import {
   DoubleSide,
   ConeGeometry,
   Group,
+  MathUtils,
   Matrix4,
   Mesh,
   MeshBasicMaterial,
@@ -16,7 +17,7 @@ import {
 import { hash01 } from '../core/rng';
 import type { World } from '../sim/world';
 import { Balloon, Plane, Ship, type Airport, type Port, type Vehicle } from '../sim/traffic';
-import { PLANET_RADIUS, levelHeight } from '../world/constants';
+import { PLANET_RADIUS, VEHICLE_SCALE, levelHeight } from '../world/constants';
 import { edgeMidpoint } from '../world/hexsphere';
 import { createGlowMaterial } from './materials';
 import type { SmokeSystem } from './smoke';
@@ -115,8 +116,7 @@ function balloonBasket(): BufferGeometry {
 function airshipGeometry(): BufferGeometry {
   const b = new ShapeBuilder();
   b.sphere(0, 0, 0, 0.22, 0.055, 0.055, '#e9e4d8', 14, 8);
-  b.box(0, 0, 0.0555, 0.3, 0.012, 0.002, '#c4553b');
-  b.box(0, 0, -0.0555, 0.3, 0.012, 0.002, '#c4553b');
+  b.sphere(0, 0, 0, 0.226, 0.018, 0.0595, '#c4553b', 14, 8); // 貼著船身的紅色腰帶
   b.box(0.02, -0.065, 0, 0.07, 0.022, 0.026, '#5b6170'); // 吊艙
   for (let i = 0; i < 4; i++) b.box(0.0 + i * 0.016, -0.064, 0.0132, 0.008, 0.008, 0.0012, '#fff1c9', 1);
   for (let i = 0; i < 4; i++) b.box(0.0 + i * 0.016, -0.064, -0.0132, 0.008, 0.008, 0.0012, '#fff1c9', 1);
@@ -184,28 +184,28 @@ function sailCloth(): BufferGeometry {
 
 function runwayGeometry(len: number): BufferGeometry {
   const b = new ShapeBuilder();
-  b.box(0, 0.003, 0, len, 0.006, 0.075, '#5a5d63');
+  b.box(0, 0.003, 0, len, 0.006, 0.15, '#5a5d63');
   const dashes = Math.floor(len / 0.05);
-  for (let i = 0; i < dashes; i++) b.box(-len / 2 + 0.025 + i * 0.05, 0.0062, 0, 0.022, 0.0005, 0.004, '#f2f2f2');
+  for (let i = 0; i < dashes; i++) b.box(-len / 2 + 0.025 + i * 0.05, 0.0062, 0, 0.026, 0.0005, 0.007, '#f2f2f2');
   for (let i = 0; i < 4; i++) {
-    for (const s of [-1, 1]) b.box(s * (len / 2 - 0.02), 0.0062, -0.026 + i * 0.0175, 0.02, 0.0005, 0.008, '#f2f2f2');
+    for (const s of [-1, 1]) b.box(s * (len / 2 - 0.02), 0.0062, -0.0525 + i * 0.035, 0.03, 0.0005, 0.016, '#f2f2f2');
   }
   // 跑道邊燈
   for (let i = 0; i <= 8; i++) {
     const x = -len / 2 + (len * i) / 8;
-    b.box(x, 0.007, 0.04, 0.004, 0.004, 0.004, '#ffd27a', 1);
-    b.box(x, 0.007, -0.04, 0.004, 0.004, 0.004, '#ffd27a', 1);
+    b.box(x, 0.008, 0.08, 0.007, 0.007, 0.007, '#ffd27a', 1);
+    b.box(x, 0.008, -0.08, 0.007, 0.007, 0.007, '#ffd27a', 1);
   }
   return b.build();
 }
 
 function terminalGeometry(): BufferGeometry {
   const b = new ShapeBuilder();
-  b.box(0, 0.016, 0, 0.12, 0.032, 0.045, '#e9eef0');
+  b.box(0, 0.006, 0, 0.12, 0.052, 0.045, '#e9eef0'); // 底部往下延伸，避免在斜坡上懸空
   for (let i = 0; i < 8; i++) b.box(-0.05 + i * 0.0145, 0.018, 0.0232, 0.009, 0.014, 0.0015, '#2d3038', 1);
   b.box(0, 0.034, 0, 0.124, 0.004, 0.048, '#9aa1a6');
   // 塔台
-  b.box(0.075, 0.04, 0.005, 0.016, 0.08, 0.016, '#e9eef0');
+  b.box(0.075, 0.03, 0.005, 0.016, 0.1, 0.016, '#e9eef0');
   b.box(0.075, 0.087, 0.005, 0.026, 0.016, 0.026, '#3d4f5c', 1);
   b.box(0.075, 0.097, 0.005, 0.03, 0.004, 0.03, '#9aa1a6');
   return b.build();
@@ -265,6 +265,8 @@ export class TrafficLayer {
   private socks: { mesh: Group; tile: number }[] = [];
   private beams: { mesh: Mesh; phase: number }[] = [];
   private wakeClock = new Map<number, number>();
+  /** 鏡頭拉遠程度：0 近景、1 遠景 */
+  private farness = 0;
 
   constructor(
     private world: World,
@@ -307,16 +309,18 @@ export class TrafficLayer {
     // 航廈在跑道側邊
     const side = new Vector3().crossVectors(dir, mid).normalize();
     const term = new Mesh(this.geo('terminal', terminalGeometry), this.mat);
-    term.position.copy(mid).multiplyScalar(r).addScaledVector(side, 0.1);
+    term.position.copy(mid).multiplyScalar(r).addScaledVector(side, 0.205).addScaledVector(dir.clone().normalize(), 0.3);
     term.position.setLength(r);
     surfaceQuaternion(term.position, dir, term.quaternion);
+    term.scale.setScalar(1.4);
     term.castShadow = true;
     term.receiveShadow = true;
     this.statics.add(term);
     // 風向袋
     const sockRoot = new Group();
-    sockRoot.position.copy(mid).multiplyScalar(r).addScaledVector(side, -0.07).addScaledVector(dir.clone().normalize(), 0.12);
+    sockRoot.position.copy(mid).multiplyScalar(r).addScaledVector(side, -0.2).addScaledVector(dir.clone().normalize(), 0.3);
     sockRoot.position.setLength(r);
+    sockRoot.scale.setScalar(2);
     surfaceQuaternion(sockRoot.position, dir, sockRoot.quaternion);
     sockRoot.add(new Mesh(this.geo('pole', windsockPole), this.mat));
     const sock = new Mesh(this.geo('sock', windsock), this.mat);
@@ -336,6 +340,8 @@ export class TrafficLayer {
     const pier = new Mesh(this.geo('pier', () => pierGeometry(0.16)), this.mat);
     pier.position.copy(edge).multiplyScalar(PLANET_RADIUS + Math.min(landH, 0.05) - 0.01);
     surfaceQuaternion(pier.position, toWater, pier.quaternion);
+    // 碼頭讓到航道旁邊，船靠在它的側面
+    pier.position.addScaledVector(new Vector3().crossVectors(toWater, edge).normalize(), -0.095);
     pier.castShadow = true;
     pier.receiveShadow = true;
     this.statics.add(pier);
@@ -379,7 +385,7 @@ export class TrafficLayer {
     pts.push({ p: edge(last, ends[1]).lerp(tiles[ends[1]].center, 0.35).normalize(), h: 0 });
     const water: number[] = [];
     const bank: number[] = [];
-    const half = 0.05;
+    const half = 0.07;
     const sideAt = (i: number) => {
       const a = pts[Math.max(0, i - 1)].p;
       const b = pts[Math.min(pts.length - 1, i + 1)].p;
@@ -452,8 +458,9 @@ export class TrafficLayer {
     return { root, body, extra, extra2 };
   }
 
-  update(dt: number, gameDt: number, time: number, night: (p: Vector3) => number): void {
+  update(dt: number, gameDt: number, time: number, zoom: number, night: (p: Vector3) => number): void {
     const w = this.world;
+    this.farness = 1 - MathUtils.smoothstep(zoom, 0.25, 0.7);
     for (const v of w.traffic.vehicles) {
       const vis = this.visuals.get(v.id);
       if (!vis) continue;
@@ -461,6 +468,10 @@ export class TrafficLayer {
       if (!v.visible) continue;
       vis.root.position.copy(v.position);
       orient(v.forward, v.up, vis.root.quaternion);
+      const size = this.scaleOf(v);
+      vis.root.scale.setScalar(size);
+      // 模擬位置是原尺寸機腹的高度，放大後往上抬，輪子才不會陷進跑道
+      if (v instanceof Plane) vis.root.position.addScaledVector(v.up, (size - 1) * 0.015);
       if (v instanceof Balloon) {
         const s = Math.max(0.05, v.inflation);
         vis.body.scale.set(s, s, s);
@@ -512,12 +523,13 @@ export class TrafficLayer {
       return;
     }
     this.wakeClock.set(v.id, 0);
-    const back = v.shipKind === 'cargo' ? 0.13 : v.shipKind === 'ferry' ? 0.09 : 0.045;
+    const size = this.scaleOf(v);
+    const back = SHIP_HALF_LENGTH[v.shipKind] * size;
     const side = _r.crossVectors(v.forward, v.up).normalize();
     for (const s of [-1, 1]) {
-      const pos = v.position.clone().addScaledVector(v.forward, -back).addScaledVector(side, s * 0.012);
+      const pos = v.position.clone().addScaledVector(v.forward, -back).addScaledVector(side, s * 0.012 * size);
       const vel = side.clone().multiplyScalar(s * 0.03).addScaledVector(v.forward, -0.01);
-      this.smoke.emit(pos, vel, new Vector3(), 0.007, 1.6, FOAM, 1.8);
+      this.smoke.emit(pos, vel, new Vector3(), 0.007 * Math.sqrt(size), 1.6, FOAM, 1.8);
     }
   }
 
@@ -528,22 +540,36 @@ export class TrafficLayer {
       return;
     }
     this.wakeClock.set(v.id, 0);
+    const size = this.scaleOf(v);
     const side = _r.crossVectors(v.forward, v.up).normalize();
     for (const s of [-1, 1]) {
-      const pos = v.position.clone().addScaledVector(v.forward, -0.02).addScaledVector(side, s * 0.04);
-      this.smoke.emit(pos, new Vector3(), new Vector3(), 0.005, 3.2, CONTRAIL, 1.2);
+      const pos = v.position.clone().addScaledVector(v.forward, -0.02 * size).addScaledVector(side, s * 0.04 * size);
+      this.smoke.emit(pos, new Vector3(), new Vector3(), 0.008, 3.2, CONTRAIL, 1.2);
     }
+  }
+
+  /** 目前的顯示倍率：基本放大，再依鏡頭拉遠的程度加大 */
+  private scaleOf(v: Vehicle): number {
+    const { scale, far } = VEHICLE_SCALE[v.kind];
+    return scale * (1 + far * this.farness);
+  }
+
+  /** 顯示模型的外接半徑（世界單位），給標籤避讓與點選範圍使用 */
+  radiusOf(v: Vehicle): number {
+    const base = v instanceof Ship ? SHIP_HALF_LENGTH[v.shipKind] : v instanceof Plane ? 0.085 : v instanceof Balloon ? 0.085 : 0.21;
+    return base * this.scaleOf(v);
   }
 
   /** 交通工具中心（給點選與跟拍） */
   centerOf(id: number): Vector3 | null {
     const v = this.world.traffic.vehicle(id);
     if (!v) return null;
-    if (v instanceof Balloon) return v.position.clone().addScaledVector(v.up, 0.1);
+    if (v instanceof Balloon) return v.position.clone().addScaledVector(v.up, 0.09 * this.scaleOf(v));
     return v.position.clone();
   }
 }
 
+const SHIP_HALF_LENGTH = { cargo: 0.13, ferry: 0.09, sail: 0.045 } as const;
 const FOAM = new Color('#f4fbff');
 const CONTRAIL = new Color('#ffffff');
 

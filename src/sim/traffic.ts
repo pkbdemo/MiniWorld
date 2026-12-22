@@ -1,7 +1,7 @@
 import { Vector3 } from 'three';
 import { MinHeap } from '../core/heap';
 import { createRng, hash01 } from '../core/rng';
-import { PLANET_RADIUS, levelHeight } from '../world/constants';
+import { BERTH_OFFSET, PLANET_RADIUS, levelHeight } from '../world/constants';
 import { edgeMidpoint, nearestTile } from '../world/hexsphere';
 import { RESERVE, townTier } from './types';
 import type { World } from './world';
@@ -985,7 +985,7 @@ export class Traffic {
       town: townId,
       land: best.land,
       water: best.water,
-      berth: mid.clone().lerp(tiles[best.water].center, 0.62).normalize(),
+      berth: mid.clone().lerp(tiles[best.water].center, BERTH_OFFSET).normalize(),
       name: `${town.name}港`,
     };
     this.ports.push(port);
@@ -1167,7 +1167,7 @@ export class Traffic {
         town: p.town,
         land: p.land,
         water: p.water,
-        berth: mid.clone().lerp(w.sphere.tiles[p.water].center, 0.62).normalize(),
+        berth: mid.clone().lerp(w.sphere.tiles[p.water].center, BERTH_OFFSET).normalize(),
         name: `${w.towns[p.town]?.name ?? ''}港`,
       });
     }

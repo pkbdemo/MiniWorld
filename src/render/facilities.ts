@@ -2,7 +2,7 @@ import { BufferGeometry, Color, Group, Mesh, Vector3 } from 'three';
 import { hash01 } from '../core/rng';
 import type { Facility, FacilityKind } from '../sim/facilities';
 import type { World } from '../sim/world';
-import { PLANET_RADIUS } from '../world/constants';
+import { FACILITY_SCALE, PLANET_RADIUS, RAIL_SCALE } from '../world/constants';
 import { edgeMidpoint } from '../world/hexsphere';
 import { createGlowMaterial } from './materials';
 import { tileSurfaceHeight } from './planet';
@@ -172,8 +172,8 @@ export class FacilityLayer {
       root.position.copy(p);
       root.userData.facility = f.id;
       this.place(f, root);
-      if (f.kind === 'turbine') root.scale.setScalar(0.9 + hash01(f.tile, 8) * 0.2);
-      if (f.kind === 'waterwheel') root.scale.setScalar(1.35);
+      const vary = f.kind === 'turbine' ? 0.9 + hash01(f.tile, 8) * 0.2 : 1;
+      root.scale.setScalar(FACILITY_SCALE[f.kind] * vary);
       this.visuals.set(f.id, v);
       this.group.add(root);
     }
@@ -207,14 +207,14 @@ export class FacilityLayer {
       return;
     }
     this.smokeClock.set(f.id, 0);
-    const top = CHIMNEY_TOP.clone().applyQuaternion(root.quaternion).add(root.position);
+    const top = CHIMNEY_TOP.clone().multiply(root.scale).applyQuaternion(root.quaternion).add(root.position);
     const up = top.clone().normalize();
     const wd = this.world.weather.wind;
     const drift = new Vector3(wd[f.tile * 3], wd[f.tile * 3 + 1], wd[f.tile * 3 + 2]).multiplyScalar(0.06);
     // 風越大，煙越早被吹斜
     const vel = up.multiplyScalar(0.05 / (1 + drift.length() * 8));
     const jitter = new Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).multiplyScalar(0.006);
-    this.smoke.emit(top, vel.add(jitter), drift, 0.011 + f.output * 0.007, 2.4 + Math.random() * 1.2, SMOKE_COLOR, 2.2);
+    this.smoke.emit(top, vel.add(jitter), drift, 0.015 + f.output * 0.009, 2.4 + Math.random() * 1.2, SMOKE_COLOR, 2.2);
   }
 
   // ───── 施工中的工地 ─────
@@ -236,6 +236,7 @@ export class FacilityLayer {
     const m = new Mesh(b.build(), this.mat);
     m.castShadow = true;
     const g = new Group();
+    g.scale.setScalar(RAIL_SCALE);
     g.add(m);
     g.visible = false;
     return g;

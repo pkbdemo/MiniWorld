@@ -25,3 +25,19 @@ export function levelHeight(level: number): number {
 export const BRIDGE_DECK_HEIGHT = 0.13;
 /** 鐵軌道床厚度，軌面在地表之上 */
 export const TRACK_LIFT = 0.012;
+
+// ───── 物件放大倍率：相對於地塊刻意誇大，讓小朋友也看得清楚 ─────
+
+/** 鐵道（軌道、列車、車站）整體倍率；車廂長度也跟著變，所以模擬與畫面共用 */
+export const RAIL_SCALE = 1.6;
+/** 海空交通工具：scale 為近景倍率，far 為拉遠到看見整顆星球時再額外放大的比例 */
+export const VEHICLE_SCALE = {
+  plane: { scale: 2, far: 0.9 },
+  balloon: { scale: 2.1, far: 0.9 },
+  airship: { scale: 1.6, far: 0.6 },
+  ship: { scale: 1.7, far: 0.45 },
+} as const;
+/** 設施（風車、水車、工廠） */
+export const FACILITY_SCALE = { windmill: 1.6, turbine: 1.35, waterwheel: 1.9, factory: 1.5 } as const;
+/** 船隻停泊點：從岸邊（0）到水域格中心（1）的比例 */
+export const BERTH_OFFSET = 0.85;

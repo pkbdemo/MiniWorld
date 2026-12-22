@@ -103,35 +103,40 @@ export function createAtmosphere(): Mesh {
   return mesh;
 }
 
-/** 日光、月光與環境光。太陽繞星球自轉軸旋轉形成晝夜。 */
+/**
+ * 日光、補光與環境光。太陽繞星球自轉軸旋轉形成晝夜，
+ * 但補光永遠從鏡頭方向打來，所以夜側只是色調偏冷、不會變暗。
+ */
 export class Lighting {
   readonly group = new Group();
   readonly sun: DirectionalLight;
-  readonly moon: DirectionalLight;
+  readonly fill: DirectionalLight;
   readonly ambient: AmbientLight;
   private target = new Object3D();
   private shadowExtent = 0;
 
   constructor() {
-    this.sun = new DirectionalLight(new Color('#fff0d8'), 2.9);
+    this.sun = new DirectionalLight(new Color('#fff0d8'), 1.75);
     this.sun.castShadow = true;
+    this.sun.shadow.intensity = 0.6;
     this.sun.shadow.mapSize.set(2048, 2048);
     this.sun.shadow.bias = -0.0004;
     this.sun.shadow.normalBias = 0.015;
     this.sun.shadow.camera.near = 1;
     this.sun.shadow.camera.far = 80;
     this.sun.target = this.target;
-    this.moon = new DirectionalLight(new Color('#8fa8ff'), 0.75);
-    this.ambient = new AmbientLight(new Color('#a9bbe3'), 0.75);
-    this.group.add(this.sun, this.moon, this.ambient, this.target);
+    this.fill = new DirectionalLight(new Color('#eef3ff'), 1.0);
+    this.fill.target = this.target;
+    this.ambient = new AmbientLight(new Color('#e2eafb'), 1.3);
+    this.group.add(this.sun, this.fill, this.ambient, this.target);
   }
 
-  /** sunDir：模擬算出的太陽方向（含季節的赤緯變化） */
-  update(sunDir: Vector3, focus: Vector3, shadowExtent: number): void {
+  /** sunDir：模擬算出的太陽方向（含季節的赤緯變化）；eye：鏡頭位置 */
+  update(sunDir: Vector3, focus: Vector3, shadowExtent: number, eye: Vector3): void {
     sunUniform.value.copy(sunDir);
     this.target.position.copy(focus);
     this.sun.position.copy(focus).addScaledVector(sunDir, 40);
-    this.moon.position.copy(sunDir).multiplyScalar(-40);
+    this.fill.position.copy(eye);
     const ext = Math.round(shadowExtent * 4) / 4;
     if (ext !== this.shadowExtent) {
       this.shadowExtent = ext;

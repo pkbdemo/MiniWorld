@@ -16,7 +16,7 @@ import {
 import { hash01 } from '../core/rng';
 import type { World } from '../sim/world';
 import { townTier } from '../sim/types';
-import { PLANET_RADIUS, TILE_INSET } from '../world/constants';
+import { PLANET_RADIUS, RAIL_SCALE, TILE_INSET } from '../world/constants';
 import { samplePiece, tilePieces } from '../world/rail';
 import { createGlowMaterial, surfaceMaterial } from './materials';
 import { AUTUMN_COLORS, LEAF_COLORS, PINE_COLORS, ROOF_COLORS, TOWER_COLORS, WALL_COLORS } from './palette';
@@ -368,7 +368,7 @@ function stationGeometry(): BufferGeometry {
   // 站名牌
   b.box(-0.105, 0.05, 0.05, 0.004, 0.05, 0.004, '#5d5f63');
   b.box(-0.105, 0.078, 0.05, 0.004, 0.016, 0.034, '#2f6b4f');
-  return b.build();
+  return b.build().scale(RAIL_SCALE, RAIL_SCALE, RAIL_SCALE);
 }
 
 export class StationLayer {
