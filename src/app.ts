@@ -29,6 +29,12 @@ type Follow = { kind: 'train' | 'vehicle'; id: number; watch: Watch } | null;
 const DRAG_THRESHOLD = 6;
 const SHIP_LABEL = { ferry: '渡輪', cargo: '貨櫃輪', sail: '帆船' } as const;
 const VEHICLE_WATCH = { plane: 'plane', balloon: 'balloon', airship: 'airship', ship: 'ship' } as const;
+/** 平穩跟拍的起始縮放；之後可以自己再拉近或拉遠 */
+const STEADY_ZOOM = { train: 0.7, plane: 0.68, airship: 0.68, balloon: 0.76, ship: 0.76 } as const;
+const STEADY_RANGE = [0.5, 0.9] as const;
+/** 目的地超過這個角度（弧度）就用淡出淡入切換，而不是整顆星球甩過去 */
+const CUT_ANGLE = 0.3;
+const CUT_MS = 240;
 const _v = new Vector3();
 
 export function vehicleLabel(v: Vehicle): string {
@@ -52,6 +58,10 @@ export class App {
   private speed = 1;
   private selection: Selection = null;
   private follow: Follow = null;
+  /** 平穩跟拍（預設）：鏡頭不隨對象轉彎 */
+  private steady = localStorage.getItem('miniworld.steady') !== '0';
+  /** 淡出淡入切換中，等畫面全暗才移動鏡頭 */
+  private cutTimer = 0;
   /** 每種觀察對象上次看到第幾個 */
   private cursor = new Map<Watch, number>();
   private lastPointer = { x: 0, y: 0 };
@@ -87,12 +97,18 @@ export class App {
         localStorage.setItem('miniworld.tiltshift', this.view.tiltShift ? '1' : '0');
         return this.view.tiltShift;
       },
+      onToggleSteady: () => {
+        this.steady = !this.steady;
+        localStorage.setItem('miniworld.steady', this.steady ? '1' : '0');
+        if (this.follow && this.steady) this.view.rig.targetZoom = this.steadyZoom(this.follow);
+        return this.steady;
+      },
       onShare: () => this.share(),
       onFocusSite: () => this.focusSite(),
       onUiSound: () => this.sound.click(),
     });
     this.view.tiltShift = localStorage.getItem('miniworld.tiltshift') !== '0';
-    this.hud.refreshToggles(!this.sound.muted, this.view.tiltShift);
+    this.hud.refreshToggles(!this.sound.muted, this.view.tiltShift, this.steady);
     this.attachWorld();
     this.setSpeed(1);
     this.bindInput();
@@ -186,11 +202,40 @@ export class App {
     if (fresh && autoZoom) setTimeout(() => rig.zoomBy(0.45 - rig.targetZoom), 700);
   }
 
+  /** 前往某地：近的平移過去，遠的淡出淡入直接切換 */
+  private travel(dir: Vector3, zoom: number): void {
+    this.cutTo(dir, () => this.view.rig.flyTo(dir, zoom));
+  }
+
+  private cutTo(dir: Vector3, move: () => void): void {
+    window.clearTimeout(this.cutTimer);
+    this.cutTimer = 0;
+    if (_v.copy(dir).normalize().angleTo(this.view.rig.focus) < CUT_ANGLE) {
+      this.hud.setCurtain(false);
+      move();
+      return;
+    }
+    this.hud.setCurtain(true);
+    this.cutTimer = window.setTimeout(() => {
+      this.cutTimer = 0;
+      move();
+      this.view.snapCamera();
+      this.hud.setCurtain(false);
+    }, CUT_MS);
+  }
+
+  /** 使用者自己操作鏡頭、或換了星球：放棄還沒完成的切換 */
+  private cancelCut(): void {
+    window.clearTimeout(this.cutTimer);
+    this.cutTimer = 0;
+    this.hud.setCurtain(false);
+  }
+
   private focusSite(): void {
     const site = this.world.planner.site;
     if (site === null) return;
     this.stopFollow(false);
-    this.view.rig.flyTo(this.world.sphere.tiles[site].center, Math.max(this.view.rig.targetZoom, 0.72));
+    this.travel(this.world.sphere.tiles[site].center, Math.max(this.view.rig.targetZoom, 0.72));
   }
 
   private setSpeed(s: number): void {
@@ -249,7 +294,7 @@ export class App {
     } else {
       this.stopFollow(false);
       const f = this.world.facilities.list.find((x) => x.id === id)!;
-      this.view.rig.flyTo(this.world.sphere.tiles[f.tile].center, 0.8);
+      this.travel(this.world.sphere.tiles[f.tile].center, 0.8);
       this.select({ kind: 'facility', id });
       this.hud.setWatch(watch);
     }
@@ -283,8 +328,18 @@ export class App {
     return f ? w.sphere.tiles[f.tile].center : null;
   }
 
+  private steadyZoom(f: NonNullable<Follow>): number {
+    return STEADY_ZOOM[f.watch as keyof typeof STEADY_ZOOM];
+  }
+
   private startFollow(f: NonNullable<Follow>): void {
+    // 看同類的下一個時，保留使用者自己調過的遠近
+    const keepZoom = this.follow?.watch === f.watch;
     this.follow = f;
+    this.view.followAltitude = null;
+    const pos = this.positionOf(f.watch, f.id);
+    if (pos) this.cutTo(pos, () => this.updateFollow(0));
+    if (this.steady && !keepZoom) this.view.rig.targetZoom = this.steadyZoom(f);
     this.view.highlight.set(null);
     this.hud.setWatch(f.watch);
     const name = f.kind === 'train' ? this.world.trains.find((t) => t.id === f.id)?.name : this.world.traffic.vehicle(f.id)?.name;
@@ -298,6 +353,9 @@ export class App {
 
   private stopFollow(zoomOut = true): void {
     this.view.followAltitude = null;
+    this.view.calm = false;
+    this.view.rig.release();
+    this.cancelCut();
     this.hud.setWatch(null);
     if (this.follow === null) return;
     this.follow = null;
@@ -308,27 +366,38 @@ export class App {
 
   private updateFollow(dt: number): void {
     const f = this.follow;
-    if (!f) return;
+    if (!f || this.cutTimer !== 0) return;
     const rig = this.view.rig;
+    let pos: Vector3 | null;
+    let heading: Vector3;
+    /** 跟著轉彎模式的縮放範圍 */
+    let range: [number, number];
+    let air = false;
     if (f.kind === 'train') {
       const tr = this.world.trains.find((t) => t.id === f.id);
       if (!tr) return this.stopFollow();
       const pose = tr.poses[0];
-      this.view.followAltitude = null;
-      rig.follow(this.view.trains.trainCenter(tr), tr.flipped ? pose.forward.clone().negate() : pose.forward, Math.max(0.8, Math.min(0.92, rig.targetZoom)));
-      return;
+      pos = this.view.trains.trainCenter(tr);
+      heading = tr.flipped ? pose.forward.clone().negate() : pose.forward;
+      range = [0.8, 0.92];
+    } else {
+      const v = this.world.traffic.vehicle(f.id);
+      pos = this.view.traffic.centerOf(f.id);
+      if (!v || !pos) return this.stopFollow();
+      // 熱氣球降落收起後，換跟下一顆，畫面不會停在空地上
+      if (!v.visible && this.world.traffic.vehicles.some((o) => o.kind === v.kind && watchable(o))) return this.watch(f.watch);
+      heading = v.forward;
+      const zoom = v.kind === 'plane' ? 0.78 : v.kind === 'airship' ? 0.8 : v.kind === 'balloon' ? 0.84 : 0.86;
+      range = [zoom - 0.1, zoom + 0.08];
+      air = v.kind !== 'ship';
     }
-    const v = this.world.traffic.vehicle(f.id);
-    const pos = this.view.traffic.centerOf(f.id);
-    if (!v || !pos) return this.stopFollow();
-    // 熱氣球降落收起後，換跟下一顆，畫面不會停在空地上
-    if (!v.visible && this.world.traffic.vehicles.some((o) => o.kind === v.kind && watchable(o))) return this.watch(f.watch);
-    const alt = pos.length() - PLANET_RADIUS;
-    const air = v.kind !== 'ship';
+    // 注視高度跟著對象緩慢變化；若改貼地形，每過一格地塊鏡頭就會上下跳一次
+    const alt = Math.max(0, pos.length() - PLANET_RADIUS);
     const cur = this.view.followAltitude ?? alt;
-    this.view.followAltitude = air ? cur + (alt - cur) * Math.min(1, dt * 3) : null;
-    const zoom = v.kind === 'plane' ? 0.78 : v.kind === 'airship' ? 0.8 : v.kind === 'balloon' ? 0.84 : 0.86;
-    rig.follow(pos, v.forward, Math.max(zoom - 0.1, Math.min(zoom + 0.08, rig.targetZoom)));
+    this.view.followAltitude = cur + (alt - cur) * Math.min(1, dt * (air ? 2.5 : 1));
+    this.view.calm = this.steady;
+    if (this.steady) rig.followSteady(pos, Math.max(STEADY_RANGE[0], Math.min(STEADY_RANGE[1], rig.targetZoom)));
+    else rig.follow(pos, heading, Math.max(range[0], Math.min(range[1], rig.targetZoom)));
   }
 
   // ───────────────────────── 資訊面板 ─────────────────────────
@@ -339,7 +408,7 @@ export class App {
   }
 
   private flyButton(dir: Vector3, zoom = 0.62) {
-    return { label: '飛過去', onClick: () => (this.stopFollow(false), this.view.rig.flyTo(dir, Math.max(zoom, this.view.rig.targetZoom))) };
+    return { label: '飛過去', onClick: () => (this.stopFollow(false), this.travel(dir, Math.max(zoom, this.view.rig.targetZoom))) };
   }
 
   private followActions(following: boolean, target: NonNullable<Follow>): InspectorAction[] {
@@ -625,7 +694,7 @@ export class App {
         const tile = this.view.pickTile(e.clientX, e.clientY);
         const dir = tile !== null ? this.world.sphere.tiles[tile].center : undefined;
         const delta = -Math.sign(e.deltaY) * Math.min(0.08, Math.abs(e.deltaY) * 0.0009 + 0.02);
-        if (this.follow && delta < 0 && this.view.rig.targetZoom < 0.62) this.stopFollow(false);
+        if (this.follow && delta < 0 && this.view.rig.targetZoom < (this.steady ? STEADY_RANGE[0] + 0.02 : 0.62)) this.stopFollow(false);
         this.view.rig.zoomBy(delta, this.follow === null ? dir : undefined);
       },
       { passive: false }
