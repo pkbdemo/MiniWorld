@@ -10,7 +10,7 @@ import { SEASON_LABEL, TIER_LABEL, TRAIN_SPECS, townTier } from './sim/types';
 import { BEAUFORT, FREEZING, beaufort, seasonIndex, toCelsius, windFrom } from './sim/weather';
 import { World } from './sim/world';
 import { fmt, h } from './ui/dom';
-import { Hud, WATCHES, type Watch, type WeatherReadout } from './ui/hud';
+import { Hud, WATCHES, type InspectorAction, type Watch, type WeatherReadout } from './ui/hud';
 import { PLANET_RADIUS } from './world/constants';
 import { nearestTile } from './world/hexsphere';
 import { BIOME_LABEL } from './world/terrain';
@@ -38,6 +38,11 @@ export function vehicleLabel(v: Vehicle): string {
   return '飛船';
 }
 
+/** 目前看得到、值得跟拍（熱氣球收起球皮後就不見了） */
+function watchable(v: Vehicle): boolean {
+  return v.visible && !(v instanceof Balloon && v.phase === 'deflate');
+}
+
 /** 觀測站主控：接收輸入（只有鏡頭與點選）、推進模擬、更新畫面與介面。 */
 export class App {
   private world: World;
@@ -53,6 +58,8 @@ export class App {
   private pointers = new Map<number, { x: number; y: number }>();
   private drag: { x: number; y: number; button: number; moved: boolean; pinch?: { dist: number; angle: number } } | null = null;
   private labelEls = new Map<string, HTMLElement>();
+  /** 跟拍對象在畫面上佔據的範圍，標籤要避開 */
+  private followCircles: { x: number; y: number; r: number }[] = [];
   private unsub: (() => void)[] = [];
   private saveTimer = 0;
   private hudTimer = 0;
@@ -202,8 +209,12 @@ export class App {
       case 'plane':
       case 'balloon':
       case 'airship':
-      case 'ship':
-        return w.traffic.vehicles.filter((v) => v.kind === watch).map((v) => v.id);
+      case 'ship': {
+        const all = w.traffic.vehicles.filter((v) => v.kind === watch);
+        // 收起來的熱氣球看不到，除非沒有別的可選才列入
+        const seen = all.filter(watchable);
+        return (seen.length > 0 ? seen : all).map((v) => v.id);
+      }
       case 'windmill':
         return w.facilities.list.filter((f) => f.kind === 'windmill' || f.kind === 'turbine').map((f) => f.id);
       default:
@@ -310,6 +321,8 @@ export class App {
     const v = this.world.traffic.vehicle(f.id);
     const pos = this.view.traffic.centerOf(f.id);
     if (!v || !pos) return this.stopFollow();
+    // 熱氣球降落收起後，換跟下一顆，畫面不會停在空地上
+    if (!v.visible && this.world.traffic.vehicles.some((o) => o.kind === v.kind && watchable(o))) return this.watch(f.watch);
     const alt = pos.length() - PLANET_RADIUS;
     const air = v.kind !== 'ship';
     const cur = this.view.followAltitude ?? alt;
@@ -327,6 +340,14 @@ export class App {
 
   private flyButton(dir: Vector3, zoom = 0.62) {
     return { label: '飛過去', onClick: () => (this.stopFollow(false), this.view.rig.flyTo(dir, Math.max(zoom, this.view.rig.targetZoom))) };
+  }
+
+  private followActions(following: boolean, target: NonNullable<Follow>): InspectorAction[] {
+    if (!following) return [{ label: '跟拍', tone: 'primary', onClick: () => this.startFollow(target) }];
+    return [
+      { label: '結束跟拍', tone: 'primary', onClick: () => this.stopFollow() },
+      { label: '下一個', compactOnly: true, onClick: () => this.watch(target.watch) },
+    ];
   }
 
   private refreshInspector(): void {
@@ -389,8 +410,9 @@ export class App {
           ['乘客', `${tr.passengers} / ${tr.spec.capacity}`],
           ['時速', `${Math.round(tr.speed * 120)} km/h`],
         ],
-        [{ label: following ? '結束跟拍' : '跟拍', tone: 'primary', onClick: () => (following ? this.stopFollow() : this.startFollow({ kind: 'train', id: tr.id, watch: 'train' })) }],
-        close
+        this.followActions(following, { kind: 'train', id: tr.id, watch: 'train' }),
+        close,
+        following
       );
     } else if (s.kind === 'vehicle') {
       const v = w.traffic.vehicle(s.id);
@@ -413,8 +435,9 @@ export class App {
         v.name,
         vehicleLabel(v),
         rows,
-        [{ label: following ? '結束跟拍' : '跟拍', tone: 'primary', onClick: () => (following ? this.stopFollow() : this.startFollow({ kind: 'vehicle', id: v.id, watch: VEHICLE_WATCH[v.kind] })) }],
-        close
+        this.followActions(following, { kind: 'vehicle', id: v.id, watch: VEHICLE_WATCH[v.kind] }),
+        close,
+        following
       );
     } else if (s.kind === 'facility') {
       const f = w.facilities.list.find((x) => x.id === s.id);
@@ -716,6 +739,8 @@ export class App {
     const gameDt = dt * this.speed;
     this.world.tick(gameDt);
     this.updateFollow(dt);
+    const c = this.hud.clearCenter();
+    this.view.rig.setCenter(c.x, c.y);
     this.view.frame(dt, gameDt);
     this.updateLabels();
 
@@ -738,7 +763,7 @@ export class App {
   private label(key: string, cls: string): HTMLElement {
     let el = this.labelEls.get(key);
     if (!el) {
-      el = h('div', { class: `label ${cls}` });
+      el = h('div', { class: `label ${cls} hidden` });
       this.hud.labels.append(el);
       this.labelEls.set(key, el);
     }
@@ -755,7 +780,18 @@ export class App {
       else el.textContent = text;
     }
     el.style.transform = `translate(${s.x}px, ${s.y}px) translate(-50%, -100%)`;
+    // 蓋到跟拍對象的標籤先淡出，讓開後再出現
+    el.classList.toggle('away', this.coversFollowed(s.x, s.y, (html ? 40 : text.length * 5) + 10, cls === 'town-label' ? 38 : 22));
     return true;
+  }
+
+  /** 以 (x, y) 為底邊中點的標籤是否會遮到跟拍中的對象 */
+  private coversFollowed(x: number, y: number, halfWidth: number, height: number): boolean {
+    return this.followCircles.some((c) => {
+      const dx = Math.max(0, Math.abs(c.x - x) - halfWidth);
+      const dy = Math.max(0, y - height - c.y, c.y - y);
+      return Math.hypot(dx, dy) < c.r + 6;
+    });
   }
 
   private updateLabels(): void {
@@ -765,6 +801,7 @@ export class App {
     const showStations = rig.zoom > 0.5;
     const p = new Vector3();
     const used = new Set<string>();
+    this.followCircles = this.follow ? this.view.screenCircles(this.follow.kind, this.follow.id) : [];
     if (showTowns) {
       for (const t of w.towns) {
         w.tileTop(t.center, p);
@@ -776,7 +813,7 @@ export class App {
     if (showStations) {
       for (const st of w.stations.values()) {
         w.tileTop(st.tile, p);
-        p.addScaledVector(p.clone().normalize(), 0.16);
+        p.addScaledVector(p.clone().normalize(), 0.22);
         const key = `st:${st.tile}`;
         if (this.place(key, 'station-label', p, `${st.name} · ${Math.floor(st.waiting)} 人候車`)) used.add(key);
       }
@@ -784,17 +821,6 @@ export class App {
         p.copy(a.start).add(a.end).normalize().multiplyScalar(PLANET_RADIUS + a.ground + 0.12);
         const key = `ap:${a.id}`;
         if (this.place(key, 'place-label', p, `✈ ${a.name}`)) used.add(key);
-      }
-    }
-    // 跟拍中的交通工具顯示名牌
-    const f = this.follow;
-    if (f?.kind === 'vehicle') {
-      const v = w.traffic.vehicle(f.id);
-      const c = this.view.traffic.centerOf(f.id);
-      if (v && c && v.visible) {
-        c.addScaledVector(c.clone().normalize(), v.kind === 'balloon' ? 0.12 : 0.08);
-        const key = `veh:${v.id}`;
-        if (this.place(key, 'vehicle-label', c, v.name)) used.add(key);
       }
     }
     for (const [key, el] of this.labelEls) {
@@ -806,9 +832,9 @@ export class App {
   private showArrival(tile: number, count: number): void {
     if (count <= 0) return;
     const p = this.world.tileTop(tile, new Vector3());
-    p.addScaledVector(p.clone().normalize(), 0.2);
+    p.addScaledVector(p.clone().normalize(), 0.26);
     const s = this.view.project(p);
-    if (!s.visible || this.view.rig.zoom < 0.45) return;
+    if (!s.visible || this.view.rig.zoom < 0.45 || this.coversFollowed(s.x, s.y, 50, 60)) return;
     const el = h('div', { class: 'fare' }, `+${fmt(count)} 位旅客`);
     el.style.transform = `translate(${s.x}px, ${s.y}px) translate(-50%, -100%)`;
     this.hud.labels.append(el);

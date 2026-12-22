@@ -41,6 +41,17 @@ export interface HudHandlers {
   onUiSound(): void;
 }
 
+/** 手機版面（直式或橫式），須與 styles.css 的「手機」區塊一致 */
+const COMPACT = '(max-width: 760px), (max-height: 500px)';
+
+export interface InspectorAction {
+  label: string;
+  onClick: () => void;
+  tone?: 'danger' | 'primary';
+  /** 只在手機版面顯示（桌面版已有獨立的跟拍列） */
+  compactOnly?: boolean;
+}
+
 export class Hud {
   readonly root: HTMLElement;
   readonly labels: HTMLElement;
@@ -52,6 +63,11 @@ export class Hud {
   private menuOpen = false;
   private lastStats = '';
   private lastWeather = '';
+  private compact = window.matchMedia(COMPACT);
+  private inspectorKey = '';
+  private inspectorValues: HTMLElement[] = [];
+  private inspectorActions: InspectorAction[] = [];
+  private inspectorClose: () => void = () => {};
 
   constructor(root: HTMLElement, private handlers: HudHandlers) {
     this.root = root;
@@ -196,7 +212,7 @@ export class Hud {
       wrap.classList.toggle('collapsed', !this.journalOpen);
       toggle.setAttribute('aria-expanded', String(this.journalOpen));
     });
-    if (window.innerWidth < 760) {
+    if (this.compact.matches) {
       this.journalOpen = false;
       wrap.classList.add('collapsed');
     }
@@ -249,14 +265,15 @@ export class Hud {
   setFollow(text: string | null, onNext?: () => void, onExit?: () => void): void {
     const el = this.el.follow;
     el.innerHTML = '';
+    this.root.classList.toggle('following', !!text);
     if (!text) {
       el.classList.add('hidden');
       return;
     }
     el.classList.remove('hidden');
-    el.append(icon(ICONS.camera), h('span', {}, text));
-    if (onNext) el.append(h('button', { class: 'pill', onclick: () => onNext() }, '下一個 F'));
-    el.append(h('button', { class: 'pill', onclick: () => onExit?.() }, '結束 Esc'));
+    el.append(icon(ICONS.camera), h('span', { class: 'follow-text' }, text));
+    if (onNext) el.append(h('button', { class: 'pill', onclick: () => onNext() }, '下一個', h('span', { class: 'key' }, ' F')));
+    el.append(h('button', { class: 'pill', onclick: () => onExit?.() }, '結束', h('span', { class: 'key' }, ' Esc')));
   }
 
   update(world: World): void {
@@ -331,19 +348,73 @@ export class Hud {
 
   // ───────────── 資訊面板 ─────────────
 
-  showInspector(title: string, subtitle: string, rows: [string, string][], actions: { label: string; onClick: () => void; tone?: 'danger' | 'primary' }[], onClose: () => void): void {
+  /** followed：面板顯示的正是跟拍中的對象（手機上會取代獨立的跟拍列） */
+  showInspector(title: string, subtitle: string, rows: [string, string][], actions: InspectorAction[], onClose: () => void, followed = false): void {
     const el = this.el.inspector;
-    el.innerHTML = '';
+    this.inspectorActions = actions;
+    this.inspectorClose = onClose;
+    this.root.classList.add('has-inspector');
+    this.root.classList.toggle('inspect-followed', followed);
     el.classList.remove('hidden');
+    // 數值每秒更新數次：版面相同時只換文字，否則手指按下到放開之間按鈕被重建，點擊會失效
+    const key = JSON.stringify([title, subtitle, rows.map((r) => r[0]), actions.map((a) => [a.label, a.tone, a.compactOnly])]);
+    if (key === this.inspectorKey) {
+      rows.forEach(([, v], i) => {
+        const dd = this.inspectorValues[i];
+        if (dd.textContent !== v) dd.textContent = v;
+      });
+      return;
+    }
+    this.inspectorKey = key;
+    this.inspectorValues = rows.map(([, v]) => h('dd', {}, v));
+    el.innerHTML = '';
     el.append(
-      h('div', { class: 'insp-head' }, h('div', {}, h('div', { class: 'insp-title' }, title), h('div', { class: 'insp-sub' }, subtitle)), h('button', { class: 'icon-btn small', 'aria-label': '關閉', onclick: onClose }, icon(ICONS.close))),
-      h('dl', { class: 'insp-rows' }, ...rows.flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]))
+      h(
+        'div',
+        { class: 'insp-head' },
+        h('div', { class: 'insp-name' }, h('div', { class: 'insp-title' }, title), h('div', { class: 'insp-sub' }, subtitle)),
+        h('button', { class: 'icon-btn small', 'aria-label': '關閉', onclick: () => this.inspectorClose() }, icon(ICONS.close))
+      ),
+      h('dl', { class: 'insp-rows' }, ...rows.map(([k], i) => h('div', {}, h('dt', {}, k), this.inspectorValues[i])))
     );
-    if (actions.length) el.append(h('div', { class: 'insp-actions' }, ...actions.map((a) => h('button', { class: `btn ${a.tone ?? ''}`, onclick: a.onClick }, a.label))));
+    if (actions.length) {
+      el.append(
+        h(
+          'div',
+          { class: 'insp-actions' },
+          ...actions.map((a, i) => h('button', { class: `btn ${a.tone ?? ''} ${a.compactOnly ? 'compact-only' : ''}`, onclick: () => this.inspectorActions[i]?.onClick() }, a.label))
+        )
+      );
+    }
   }
 
   hideInspector(): void {
     this.el.inspector.classList.add('hidden');
+    this.root.classList.remove('has-inspector', 'inspect-followed');
+  }
+
+  /** 沒有被介面遮住的畫面中心（像素）；桌面版面板都在邊緣，直接用畫面中央 */
+  clearCenter(): { x: number; y: number } {
+    const w = window.innerWidth;
+    const hgt = window.innerHeight;
+    if (!this.compact.matches) return { x: w / 2, y: hgt / 2 };
+    const box = (el: Element | null) => {
+      const r = el?.getBoundingClientRect();
+      return r && r.height > 0 ? r : null;
+    };
+    const top = box(this.root.querySelector('.weather'))?.bottom ?? 0;
+    let right = w;
+    let bottom = box(this.root.querySelector('.toolbar'))?.top ?? hgt;
+    const follow = box(this.el.follow);
+    if (follow) bottom = Math.min(bottom, follow.top);
+    for (const el of [this.el.inspector, this.el.site]) {
+      const r = box(el);
+      if (!r) continue;
+      // 橫式時資訊卡在右側，直式時在下方
+      if (r.left > w * 0.4) right = Math.min(right, r.left);
+      else bottom = Math.min(bottom, r.top);
+    }
+    return { x: right / 2, y: (top + bottom) / 2 };
   }
 
   // ───────────── 對話框 ─────────────

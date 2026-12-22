@@ -1,3 +1,5 @@
+import { RAIL_SCALE } from '../world/constants';
+
 export type TrainKind = 'steam' | 'electric' | 'bullet';
 
 export interface TrainSpec {
@@ -41,8 +43,8 @@ export const TRAIN_SPECS: Record<TrainKind, TrainSpec> = {
 export const TRAIN_KINDS: TrainKind[] = ['steam', 'electric', 'bullet'];
 
 /** 車廂長度與間距（世界單位；地塊寬約 0.6） */
-export const CAR_LENGTH = 0.15;
-export const CAR_GAP = 0.018;
+export const CAR_LENGTH = 0.15 * RAIL_SCALE;
+export const CAR_GAP = 0.018 * RAIL_SCALE;
 
 /** 一個星球日的長度（遊戲秒） */
 export const DAY_SECONDS = 80;

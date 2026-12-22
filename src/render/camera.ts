@@ -3,6 +3,8 @@ import { PLANET_RADIUS } from '../world/constants';
 
 const FAR_DIST = 36;
 const NEAR_DIST = 0.9;
+/** 全景時星球（含雲層與光暈）在畫面上至少要容納的半寬 */
+const GLOBE_HALF_WIDTH = 11.6;
 
 /**
  * 星球攝影機：以「注視點方向 + 前方切線 + 縮放程度」描述。
@@ -23,16 +25,28 @@ export class CameraRig {
   surfaceHeight = 0;
   readonly target = new Vector3();
   private _q = new Quaternion();
+  private viewport = { w: 1, h: 1 };
+  /** 注視點在畫面上的偏移（像素）：讓主角落在沒有被面板遮住的區域中央 */
+  private shift = { x: 0, y: 0 };
+  private targetShift = { x: 0, y: 0 };
 
-  constructor(aspect: number) {
-    this.camera = new PerspectiveCamera(38, aspect, 0.02, 1200);
+  constructor(width: number, height: number) {
+    this.camera = new PerspectiveCamera(38, 1, 0.02, 1200);
+    this.setViewport(width, height);
     this.forward.set(0, 1, 0).projectOnPlane(this.focus).normalize();
     this.targetForward.copy(this.forward);
     this.apply(1);
   }
 
+  /** 直式畫面水平視角窄，要退得更遠才看得到整顆星球 */
+  private get farDistance(): number {
+    const halfWidthPerUnit = Math.tan(MathUtils.degToRad(this.camera.fov / 2)) * this.camera.aspect;
+    return Math.max(FAR_DIST, GLOBE_HALF_WIDTH / halfWidthPerUnit - PLANET_RADIUS);
+  }
+
   get distance(): number {
-    return FAR_DIST * Math.pow(NEAR_DIST / FAR_DIST, this.zoom);
+    const far = this.farDistance;
+    return far * Math.pow(NEAR_DIST / far, this.zoom);
   }
 
   /** 傾斜角（弧度），近景時最多約 62° */
@@ -43,6 +57,11 @@ export class CameraRig {
   /** 視野中地表的大約半寬（給陰影範圍、拖曳速度用） */
   get viewExtent(): number {
     return this.distance * Math.tan(MathUtils.degToRad(this.camera.fov / 2)) * this.camera.aspect;
+  }
+
+  /** 視野半寬與半高取大者：直式畫面的陰影、雨雪範圍才不會只蓋住中間一條 */
+  get viewSpan(): number {
+    return this.viewExtent / Math.min(1, this.camera.aspect);
   }
 
   /** 每像素對應的地表弧度 */
@@ -132,11 +151,25 @@ export class CameraRig {
     this.camera.lookAt(this.target);
     // 近景時近裁切面縮小，避免穿模；遠景放大以保留深度精度
     this.camera.near = this.zoom > 0.6 ? 0.01 : 0.1;
-    this.camera.updateProjectionMatrix();
+    this.shift.x += (this.targetShift.x - this.shift.x) * t;
+    this.shift.y += (this.targetShift.y - this.shift.y) * t;
+    const { w, h } = this.viewport;
+    this.camera.setViewOffset(w, h, -this.shift.x, -this.shift.y, w, h);
   }
 
-  setAspect(aspect: number): void {
-    this.camera.aspect = aspect;
-    this.camera.updateProjectionMatrix();
+  setViewport(w: number, h: number): void {
+    this.viewport = { w: Math.max(1, w), h: Math.max(1, h) };
+    this.camera.aspect = this.viewport.w / this.viewport.h;
+  }
+
+  /** 指定畫面上沒被介面遮住的中心點（像素，左上為原點） */
+  setCenter(x: number, y: number): void {
+    this.targetShift.x = x - this.viewport.w / 2;
+    this.targetShift.y = y - this.viewport.h / 2;
+  }
+
+  /** 注視點在畫面上的高度比例（0 底、1 頂），給移軸景深的對焦帶 */
+  get focusY(): number {
+    return 0.5 - this.shift.y / this.viewport.h;
   }
 }

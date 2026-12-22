@@ -11,16 +11,17 @@ import {
   Vector3,
 } from 'three';
 import type { World } from '../sim/world';
-import { PLANET_RADIUS, levelHeight } from '../world/constants';
+import { PLANET_RADIUS, levelHeight, RAIL_SCALE } from '../world/constants';
 import { CENTER, samplePiece, tilePieces, type Piece } from '../world/rail';
 import { COLORS } from './palette';
 import { ShapeBuilder, surfaceQuaternion } from './util';
 
-const GAUGE = 0.024;
-const BALLAST_TOP = 0.045;
-const BALLAST_BOTTOM = 0.07;
+const S = RAIL_SCALE;
+const GAUGE = 0.024 * S;
+const BALLAST_TOP = 0.045 * S;
+const BALLAST_BOTTOM = 0.07 * S;
 const SKIRT = 0.07;
-const SLEEPER_SPACING = 0.032;
+const SLEEPER_SPACING = 0.032 * S;
 
 /** 沿折線擠出斷面的工具：收集頂點與顏色 */
 class Strip {
@@ -80,16 +81,23 @@ const BALLAST_PROFILE: [number, number][] = [
   [BALLAST_BOTTOM, -SKIRT],
 ];
 const GIRDER_PROFILE: [number, number][] = [
-  [-0.05, -0.04],
-  [-0.05, 0],
-  [0.05, 0],
-  [0.05, -0.04],
+  [-0.05 * S, -0.04 * S],
+  [-0.05 * S, 0],
+  [0.05 * S, 0],
+  [0.05 * S, -0.04 * S],
 ];
+/** 橋面欄杆；side = -1 左、1 右 */
+const RAILING = (side: number): [number, number][] => {
+  const inner = 0.046 * S;
+  const outer = 0.05 * S;
+  const [a, b] = side < 0 ? [-outer, -inner] : [inner, outer];
+  return [[a, 0], [a, 0.02 * S], [b, 0.02 * S], [b, 0]];
+};
 const RAIL_PROFILE = (o: number): [number, number][] => [
-  [o - 0.004, 0.006],
-  [o - 0.004, 0.015],
-  [o + 0.004, 0.015],
-  [o + 0.004, 0.006],
+  [o - 0.004 * S, 0.006 * S],
+  [o - 0.004 * S, 0.015 * S],
+  [o + 0.004 * S, 0.015 * S],
+  [o + 0.004 * S, 0.006 * S],
 ];
 
 function portalGeometry(): BufferGeometry {
@@ -98,18 +106,19 @@ function portalGeometry(): BufferGeometry {
   b.box(0, 0.04, 0, 0.03, 0.08, 0.15, stone); // 正面牆（沿 Z 方向橫跨軌道）
   b.box(0.016, 0.03, 0, 0.004, 0.06, 0.07, COLORS.portalDark);
   b.box(0, 0.083, 0, 0.034, 0.008, 0.16, '#8f8474');
-  return b.build();
+  return b.build().scale(S, S, S);
 }
 
 function bufferStopGeometry(): BufferGeometry {
   return new ShapeBuilder()
     .box(0, 0.015, 0, 0.012, 0.03, 0.06, '#c4442f')
     .box(0.008, 0.022, 0, 0.004, 0.012, 0.066, '#f1f1f1')
-    .build();
+    .build()
+    .scale(S, S, S);
 }
 
 function pierGeometry(): BufferGeometry {
-  return new ShapeBuilder().cylinderY(0, 0, 0, 1, 0.022, 0.018, 6, COLORS.bridgePier).build();
+  return new ShapeBuilder().cylinderY(0, 0, 0, 1, 0.022 * S, 0.018 * S, 6, COLORS.bridgePier).build();
 }
 
 /** 鐵道網的完整 3D 外觀：道床、枕木、鋼軌、鋼梁橋、橋墩、隧道口與車擋。 */
@@ -117,7 +126,7 @@ export class TrackLayer {
   readonly group = new Group();
   private mat = new MeshStandardMaterial({ vertexColors: true, roughness: 0.85 });
   private railMat = new MeshStandardMaterial({ vertexColors: true, roughness: 0.35, metalness: 0.6 });
-  private sleeperGeo = new ShapeBuilder().box(0, 0.003, 0, 0.012, 0.006, 0.068, COLORS.sleeper).build();
+  private sleeperGeo = new ShapeBuilder().box(0, 0.003, 0, 0.012, 0.006, 0.068, COLORS.sleeper).build().scale(S, S, S);
   private portalGeo = portalGeometry();
   private bufferGeo = bufferStopGeometry();
   private pierGeo = pierGeometry();
@@ -164,7 +173,7 @@ export class TrackLayer {
         const center = w.sphere.tiles[tile].center;
         const deck = w.geo.trackHeight(tile);
         const floor = levelHeight(w.terrain[tile].level);
-        const height = deck - floor - 0.03;
+        const height = deck - floor - 0.03 * S;
         const pos = center.clone().multiplyScalar(PLANET_RADIUS + floor);
         piers.push(new Matrix4().compose(pos, surfaceQuaternion(pos, new Vector3(1, 0, 0), q).clone(), new Vector3(1, height, 1)));
       }
@@ -203,8 +212,8 @@ export class TrackLayer {
     if (piece.kind === 'bridge') {
       extrude(ballast, fr, GIRDER_PROFILE, COLORS.bridgeGirder, true);
       // 欄杆
-      extrude(ballast, fr, [[-0.05, 0], [-0.05, 0.02], [-0.046, 0.02], [-0.046, 0]], COLORS.bridgeGirder);
-      extrude(ballast, fr, [[0.046, 0], [0.046, 0.02], [0.05, 0.02], [0.05, 0]], COLORS.bridgeGirder);
+      extrude(ballast, fr, RAILING(-1), COLORS.bridgeGirder);
+      extrude(ballast, fr, RAILING(1), COLORS.bridgeGirder);
     } else {
       extrude(ballast, fr, BALLAST_PROFILE, COLORS.ballast);
     }

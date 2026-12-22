@@ -246,7 +246,7 @@ vec3 seaHash( vec3 p ) {
   // 遠看時細浪會疊成摩爾紋，隨距離淡出
   pert *= 1.0 - smoothstep( 4.0, 11.0, distance( cameraPosition, vSeaPos ) );
   normal = normalize( normal + ( viewMatrix * vec4( pert, 0.0 ) ).xyz );
-  diffuseColor.rgb *= 1.0 - 0.18 * rain;
+  diffuseColor.rgb *= 1.0 - 0.05 * rain;
 }`
       );
   };

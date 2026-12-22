@@ -193,7 +193,7 @@ float wWet = 0.0;
   #endif
   #ifdef W_WET
     wWet = vWState.y * ( 1.0 - wCover );
-    diffuseColor.rgb *= 1.0 - 0.3 * wWet;
+    diffuseColor.rgb *= 1.0 - 0.1 * wWet;
   #endif
   #ifdef W_WAVE
     diffuseColor.rgb *= 0.92 + 0.2 * vWave;
@@ -204,7 +204,7 @@ float wWet = 0.0;
       float a = acos( clamp( dot( wUp, uCells[ i ].xyz ), -1.0, 1.0 ) );
       shade = max( shade, uCellCover[ i ] * ( 1.0 - smoothstep( uCells[ i ].w * 0.35, uCells[ i ].w, a ) ) );
     }
-    diffuseColor.rgb *= 1.0 - 0.32 * shade;
+    diffuseColor.rgb *= 1.0 - 0.1 * shade;
   #endif
 }`
       )

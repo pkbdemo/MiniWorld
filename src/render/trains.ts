@@ -9,6 +9,7 @@ import {
 import type { Train } from '../sim/train';
 import type { TrainKind } from '../sim/types';
 import type { World } from '../sim/world';
+import { RAIL_SCALE } from '../world/constants';
 import { createGlowMaterial } from './materials';
 import type { SmokeSystem } from './smoke';
 import { ShapeBuilder, surfaceQuaternion } from './util';
@@ -150,6 +151,8 @@ export class TrainLayer {
       electric: { head: cabE, middle: electricCar(false), tail: cabE },
       bullet: { head: cabB, middle: bulletCar(false), tail: cabB },
     };
+    const geos = new Set(Object.values(this.models).flatMap((m) => [m.head, m.middle, ...(m.tail ? [m.tail] : [])]));
+    for (const g of geos) g.scale(RAIL_SCALE, RAIL_SCALE, RAIL_SCALE);
   }
 
   sync(): void {
@@ -185,7 +188,7 @@ export class TrainLayer {
       tr.poses.forEach((pose, i) => {
         const m = g.children[i] as Mesh;
         this.up.copy(pose.position).normalize();
-        m.position.copy(pose.position).addScaledVector(this.up, 0.004);
+        m.position.copy(pose.position).addScaledVector(this.up, 0.004 * RAIL_SCALE);
         surfaceQuaternion(pose.position, pose.forward, m.quaternion);
         if (m.userData.flip) m.quaternion.multiply(this.flipQ);
         m.visible = !pose.hidden;
@@ -205,13 +208,13 @@ export class TrainLayer {
     }
     this.smokeClock.set(tr.id, 0);
     const up = pose.position.clone().normalize();
-    const pos = pose.position.clone().addScaledVector(pose.forward, 0.052).addScaledVector(up, 0.1);
+    const pos = pose.position.clone().addScaledVector(pose.forward, 0.052 * RAIL_SCALE).addScaledVector(up, 0.1 * RAIL_SCALE);
     const jitter = new Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).multiplyScalar(0.02);
     const vel = up.clone().multiplyScalar(0.07).add(jitter).addScaledVector(pose.forward, -tr.speed * 0.25);
     const tile = tr.headTile >= 0 ? tr.headTile : 0;
     const w = this.world.weather.wind;
     const drift = new Vector3(w[tile * 3], w[tile * 3 + 1], w[tile * 3 + 2]).multiplyScalar(0.05);
-    this.smoke.emit(pos, vel, drift, 0.009 + Math.random() * 0.005, 1.1 + Math.random() * 0.6, STEAM_COLOR);
+    this.smoke.emit(pos, vel, drift, 0.012 + Math.random() * 0.006, 1.1 + Math.random() * 0.6, STEAM_COLOR);
   }
 
   /** 列車中心點（給點選與跟拍用） */

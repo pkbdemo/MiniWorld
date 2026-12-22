@@ -25,7 +25,8 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #141c33; fon
 #scene canvas:active { cursor: grabbing; }
 #ui { position: fixed; inset: 0; pointer-events: none; }
 #ui > * { pointer-events: auto; }
-#ui .labels, #ui .toasts { pointer-events: none; }
+/* 這些只是排版用的容器：空白處要能拖曳星球 */
+#ui > .labels, #ui > .toasts, #ui > .topbar, #ui > .side, #ui > .bottom { pointer-events: none; }
 button { font: inherit; color: inherit; }
 .hidden { display: none !important; }
 .mono { font-family: var(--mono); }
@@ -102,6 +103,8 @@ button { font: inherit; color: inherit; }
 .insp-title { font-weight: 800; font-size: 17px; }
 .insp-sub { font-size: 12.5px; color: var(--ink-2); margin-top: 2px; }
 .insp-rows { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; margin: 12px 0 0; font-size: 13.5px; }
+.insp-rows > div { display: contents; }
+.compact-only { display: none; }
 .insp-rows dt { color: var(--ink-3); }
 .insp-rows dd { margin: 0; font-variant-numeric: tabular-nums; }
 .insp-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
@@ -152,11 +155,11 @@ button { font: inherit; color: inherit; }
 
 /* ───────── 標籤、浮動數字 ───────── */
 .labels { position: absolute; inset: 0; overflow: hidden; }
-.label { position: absolute; left: 0; top: 0; white-space: nowrap; will-change: transform; }
+.label { position: absolute; left: 0; top: 0; white-space: nowrap; will-change: transform; transition: opacity 0.25s; }
+.label.away { opacity: 0; }
 .town-label { background: rgba(251, 247, 239, 0.94); color: var(--ink); font-weight: 700; font-size: 13px; padding: 3px 9px 4px; border-radius: 9px; box-shadow: 0 3px 10px rgba(0, 0, 0, 0.22); text-align: center; line-height: 1.2; }
 .town-label small { display: block; font-weight: 500; font-size: 10.5px; color: var(--ink-2); }
 .place-label { background: rgba(28, 33, 52, 0.82); color: #f4efe4; font-size: 11px; padding: 2px 8px; border-radius: 7px; }
-.vehicle-label { background: rgba(251, 247, 239, 0.94); color: var(--ink); font-size: 11.5px; font-weight: 700; padding: 2px 8px; border-radius: 7px; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25); }
 .station-label { background: rgba(47, 107, 79, 0.92); color: #fff; font-size: 11px; padding: 2px 8px; border-radius: 7px; }
 .fare { position: absolute; left: 0; top: 0; color: #ffe08a; font-weight: 800; font-size: 13.5px; white-space: nowrap; text-shadow: 0 1px 0 #6b4a12, 0 0 6px rgba(0, 0, 0, 0.6); animation: fare 1.4s ease-out forwards; }
 @keyframes fare { from { opacity: 0; margin-top: 0; } 15% { opacity: 1; } to { opacity: 0; margin-top: -40px; } }
@@ -195,39 +198,107 @@ button { font: inherit; color: inherit; }
 
 .nogl { position: absolute; inset: 0; display: grid; place-items: center; color: #f4efe4; padding: 24px; text-align: center; line-height: 1.7; }
 
-/* ───────── 窄螢幕 ───────── */
+/* ───────── 平板 ───────── */
+@media (max-width: 1200px) {
+  .journal { bottom: 130px; }
+}
 @media (max-width: 860px) {
   .side { width: 240px; }
   .journal { width: 250px; }
 }
-@media (max-width: 760px) {
-  .topbar { top: 8px; left: 8px; right: 8px; }
-  .brand { padding: 6px 8px; gap: 8px; }
+@media (hover: none) {
+  .pill .key { display: none; }
+}
+
+/* ───────── 手機 ─────────
+   直式與橫式共用：上方兩排小卡、下方工具列，資訊卡縮成一小塊，
+   中間整片留給星球（App 會把跟拍對象移到這片空白的中央）。
+   條件須與 hud.ts 的 COMPACT 一致。 */
+@media (max-width: 760px), (max-height: 500px) {
+  #ui {
+    --edge: 8px;
+    --l: calc(var(--edge) + env(safe-area-inset-left));
+    --r: calc(var(--edge) + env(safe-area-inset-right));
+    --t: calc(var(--edge) + env(safe-area-inset-top));
+    --b: calc(var(--edge) + env(safe-area-inset-bottom));
+    --bar: 56px;
+  }
+  .compact-only { display: inline-block; }
+
+  .topbar { top: var(--t); left: var(--l); right: var(--r); }
+  .brand { padding: 5px 8px; gap: 8px; }
   .brand .title, .brand .chip { display: none; }
   .brand .sub { margin: 0; white-space: nowrap; font-weight: 600; color: var(--ink); }
   .logo, .stat .icon { display: none; }
-  .seg-btn { width: 26px; height: 26px; }
-  .stats .icon-btn { width: 32px; height: 32px; }
+  .seg-btn { width: 32px; height: 30px; }
   .stats { padding: 4px 4px 4px 10px; }
   .stat { font-size: 13px; padding-right: 6px; }
-  .stat + .stat { padding-left: 6px; }
-  .stat:nth-child(2), .stat:nth-child(3) { display: none; }
-  .side { top: auto; bottom: 150px; right: 8px; width: min(260px, calc(100vw - 16px)); }
-  .weather > .wx-line, .weather .wx-head { display: none; }
-  .weather { padding: 8px 12px; }
-  .wx-main { margin: 0 0 4px; }
-  .toolbar-sep { display: none; }
-  .journal { left: 8px; bottom: auto; top: 62px; width: auto; max-width: calc(100vw - 16px); }
-  .journal:not(.collapsed) { width: calc(100vw - 16px); z-index: 4; }
-  .side { bottom: 84px; }
-  .toasts { top: 112px; width: calc(100vw - 32px); }
-  .bottom { bottom: 8px; width: calc(100vw - 16px); }
-  .toolbar { width: 100%; justify-content: space-between; }
-  .tool { min-width: 0; flex: 1; padding: 7px 2px 6px; }
-  .tool kbd { display: none; }
-  .tool-label { font-size: 11.5px; }
-  .toolbar { overflow-x: auto; }
-  .tool { min-width: 42px; }
+  .stat:not(:first-child) { display: none; }
+  .menu { top: 52px; max-height: calc(100dvh - 72px); overflow-y: auto; }
+
+  /* 第二排：日誌（左）、天氣（右） */
+  .journal { left: var(--l); bottom: auto; top: calc(var(--t) + 54px); width: auto; max-width: calc(100vw - var(--l) - var(--r)); max-height: 40dvh; }
+  .journal:not(.collapsed) { width: min(420px, calc(100vw - var(--l) - var(--r))); z-index: 4; }
+  .journal-head { padding: 8px 12px; min-height: 36px; }
+  .side { display: contents; }
+  .weather { position: absolute; top: calc(var(--t) + 54px); right: var(--r); padding: 0 12px; height: 36px; display: flex; align-items: center; border-radius: 12px; }
+  .weather .wx-head, .weather .wx-row, .weather > .wx-line { display: none; }
+  .wx-main { margin: 0; gap: 7px; }
+  .wx-icon .icon { width: 20px; height: 20px; display: block; }
+  .wx-text { display: flex; align-items: baseline; gap: 7px; }
+  .wx-place { max-width: 84px; }
+  .wx-cond { font-size: 13.5px; white-space: nowrap; }
+  .wx-temp { font-size: 16px; font-weight: 600; }
+
+  /* 底部工具列與資訊卡 */
+  .bottom { left: var(--l); right: var(--r); bottom: var(--b); transform: none; }
+  .toolbar { width: 100%; height: var(--bar); gap: 2px; padding: 4px; justify-content: space-between; }
+  .toolbar-sep, .tool kbd { display: none; }
+  .tool { flex: 1; min-width: 0; padding: 5px 0; justify-content: center; }
+  .tool-label { font-size: 11.5px; white-space: nowrap; }
+  .follow { max-width: 100%; }
+  .follow-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pill { padding: 7px 12px; white-space: nowrap; }
+
+  .site, .inspector { position: absolute; bottom: calc(var(--b) + var(--bar) + 8px); }
+  .site { left: var(--l); max-width: calc(100vw - var(--l) - var(--r)); padding: 8px 12px; border-radius: 12px; }
+  .has-inspector .site, .following .site { display: none; }
+
+  .inspector { left: var(--l); right: var(--r); padding: 8px 10px; max-height: 34dvh; overflow-y: auto; display: grid; grid-template-columns: 1fr auto auto; gap: 5px 6px; align-items: center; }
+  .insp-head { display: contents; }
+  .insp-name { grid-area: 1 / 1; min-width: 0; }
+  .insp-title { font-size: 15px; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .insp-sub { font-size: 11.5px; margin: 0; }
+  .insp-actions { grid-area: 1 / 2; margin: 0; flex-wrap: nowrap; }
+  .insp-actions .btn { padding: 7px 10px; font-size: 13px; white-space: nowrap; }
+  .inspector .icon-btn { grid-area: 1 / 3; width: 34px; height: 34px; }
+  .insp-rows { grid-area: 2 / 1 / 3 / 4; margin: 0; display: flex; flex-wrap: wrap; align-content: flex-start; gap: 2px 14px; font-size: 12.5px; line-height: 17px; min-height: 36px; /* 固定兩行：數值變長時按鈕不會跳動 */ }
+  .insp-rows > div { display: flex; gap: 5px; }
+  .insp-rows dt { flex: none; }
+
+  /* 跟拍對象的資訊卡已經有「下一個／結束跟拍」，不必再疊一條跟拍列 */
+  .inspect-followed .follow { display: none; }
+  .has-inspector.following:not(.inspect-followed) .inspector { bottom: calc(var(--b) + var(--bar) + 54px); }
+
+  .toasts { top: calc(var(--t) + 98px); width: calc(100vw - 32px); }
+  .modal { padding: 18px 18px 16px; max-height: calc(100dvh - 24px); }
+}
+
+/* 手機橫式：高度很珍貴，天氣併到第一排，資訊卡靠右下角 */
+@media (max-height: 500px) and (min-width: 560px) {
+  #ui { --panel: 224px; }
+  .journal { top: var(--t); left: calc(var(--l) + 214px); }
+  .weather { top: var(--t); right: calc(var(--r) + 106px); height: 48px; border-radius: var(--radius); }
+  .journal-head { min-height: 46px; }
+  .bottom { right: calc(var(--r) + var(--panel) + 8px); }
+  .site, .inspector { bottom: var(--b); left: auto; right: var(--r); width: var(--panel); }
+  .inspector { max-height: calc(100dvh - 76px); grid-template-columns: 1fr auto; }
+  .inspector .icon-btn { grid-area: 1 / 2; }
+  .insp-rows { grid-area: 2 / 1 / 3 / 3; display: grid; min-height: 0; gap: 4px 10px; }
+  .insp-rows > div { display: contents; }
+  .insp-actions { grid-area: 3 / 1 / 4 / 3; }
+  .has-inspector.following:not(.inspect-followed) .inspector { bottom: var(--b); }
+  .toasts { top: calc(var(--t) + 50px); }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }

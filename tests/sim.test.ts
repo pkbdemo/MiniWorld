@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Vector3 } from 'three';
-import { DAY_SECONDS } from '../src/sim/types';
+import { Train } from '../src/sim/train';
+import { CAR_LENGTH, DAY_SECONDS } from '../src/sim/types';
 import { Plane, Ship } from '../src/sim/traffic';
 import { FREEZING } from '../src/sim/weather';
 import { World } from '../src/sim/world';
@@ -66,6 +67,23 @@ describe('自動經營的星球', () => {
     expect(w.stats.passengers).toBeGreaterThan(0);
     expect([...visited.values()].some((s) => s.size >= 2)).toBe(true);
     expect(maxJump).toBeLessThan(0.08);
+  });
+
+  it('放大後的長編組列車，車廂保持間距、不會疊在一起', () => {
+    const w = World.create('RAIL42');
+    const station = [...w.stations.keys()][0];
+    const tr = new Train(9999, 'bullet', '測試列車', station);
+    expect(tr.placeAt(w.geo, w.net, station)).toBe(true);
+    w.trains.push(tr);
+    let closest = Infinity;
+    let moved = 0;
+    run(w, 90, 1 / 30, () => {
+      if (tr.state === 'moving') moved++;
+      for (let i = 1; i < tr.poses.length; i++) closest = Math.min(closest, tr.poses[i].position.distanceTo(tr.poses[i - 1].position));
+    });
+    expect(moved).toBeGreaterThan(0);
+    // 彎道上中心距會略短於車長加間距，但不該小於車長的九成
+    expect(closest).toBeGreaterThan(CAR_LENGTH * 0.9);
   });
 
   it('存檔與讀檔後狀態一致', () => {
