@@ -62,6 +62,9 @@ export class WorldView {
   private clock = 0;
   /** 跟拍空中物體時，攝影機注視點的高度（相對海平面）；null = 貼地 */
   followAltitude: number | null = null;
+  /** 平穩跟拍中：減輕移軸模糊 */
+  calm = false;
+  private snapNext = false;
   tiltShift = true;
 
   constructor(
@@ -172,6 +175,11 @@ export class WorldView {
     return MathUtils.smoothstep(-d, -0.05, 0.2);
   }
 
+  /** 下一幀直接切到目標鏡位，不做移動過程 */
+  snapCamera(): void {
+    this.snapNext = true;
+  }
+
   /** dt：真實經過時間；gameDt：模擬經過時間（暫停時為 0） */
   frame(dt: number, gameDt: number): void {
     this.flush();
@@ -181,8 +189,10 @@ export class WorldView {
     // 攝影機注視點高度：跟拍空中物體時跟著高度，否則貼著地形
     const focusTile = nearestTile(w.sphere, this.rig.focus);
     const h = this.followAltitude ?? Math.max(0, tileSurfaceHeight(w.terrain[focusTile]));
-    this.rig.surfaceHeight += (h - this.rig.surfaceHeight) * Math.min(1, dt * 4);
-    this.rig.update(dt);
+    this.rig.surfaceHeight += (h - this.rig.surfaceHeight) * (this.snapNext ? 1 : Math.min(1, dt * 4));
+    if (this.snapNext) this.rig.snap();
+    else this.rig.update(dt);
+    this.snapNext = false;
     const extent = MathUtils.clamp(this.rig.viewSpan * 1.3, 1.6, 13);
     this.lighting.update(w.sunDir, this.rig.target.clone().setLength(PLANET_RADIUS), extent, this.rig.camera.position);
     this.trains.update(dt);
@@ -193,7 +203,7 @@ export class WorldView {
     this.shafts.update(w, this.rig.zoom);
     const ground = Math.max(0, tileSurfaceHeight(w.terrain[focusTile]));
     this.precip.update(gameDt > 0 ? dt : 0, w, this.rig.focus, this.rig.zoom, this.rig.viewSpan, ground);
-    const strength = this.tiltShift ? MathUtils.smoothstep(this.rig.zoom, 0.45, 0.95) : 0;
+    const strength = this.tiltShift ? MathUtils.smoothstep(this.rig.zoom, 0.45, 0.95) * (this.calm ? 0.4 : 1) : 0;
     this.postfx.enabled = this.tiltShift;
     this.postfx.configure(strength, this.rig.focusY);
     this.postfx.render();

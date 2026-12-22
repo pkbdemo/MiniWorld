@@ -25,6 +25,9 @@ export class CameraRig {
   surfaceHeight = 0;
   readonly target = new Vector3();
   private _q = new Quaternion();
+  private steady = false;
+  /** 傾斜程度的倍率；平穩跟拍時較小 */
+  private tilt = 1;
   private viewport = { w: 1, h: 1 };
   /** 注視點在畫面上的偏移（像素）：讓主角落在沒有被面板遮住的區域中央 */
   private shift = { x: 0, y: 0 };
@@ -51,7 +54,7 @@ export class CameraRig {
 
   /** 傾斜角（弧度），近景時最多約 62° */
   get pitch(): number {
-    return MathUtils.smoothstep(this.zoom, 0.35, 1) * 1.08;
+    return MathUtils.smoothstep(this.zoom, 0.35, 1) * 1.08 * this.tilt;
   }
 
   /** 視野中地表的大約半寬（給陰影範圍、拖曳速度用） */
@@ -117,8 +120,23 @@ export class CameraRig {
     if (zoom !== undefined) this.targetZoom = zoom;
   }
 
-  /** 跟拍：直接設定目標 */
+  /**
+   * 平穩跟拍：只平移，不隨對象轉彎。畫面方向沿球面平行移動，世界不會在眼前打轉；
+   * 視角也較接近俯視，減少地面迎面撲來的感覺。
+   */
+  followSteady(dir: Vector3, zoom: number): void {
+    this.flyTo(dir, zoom);
+    this.steady = true;
+  }
+
+  /** 結束跟拍後恢復一般的鏡頭反應 */
+  release(): void {
+    this.steady = false;
+  }
+
+  /** 跟著轉彎的跟拍：鏡頭永遠在對象後方 */
   follow(dir: Vector3, heading: Vector3, zoom: number): void {
+    this.steady = false;
     this.targetFocus.copy(dir).normalize();
     const f = heading.clone().projectOnPlane(this.targetFocus);
     if (f.lengthSq() > 1e-8) this.targetForward.copy(f.normalize());
@@ -126,7 +144,14 @@ export class CameraRig {
   }
 
   update(dt: number): void {
-    this.apply(1 - Math.exp(-dt * 7));
+    this.tilt += ((this.steady ? 0.72 : 1) - this.tilt) * (1 - Math.exp(-dt * 2));
+    this.apply(1 - Math.exp(-dt * (this.steady ? 5 : 7)));
+  }
+
+  /** 直接跳到目標位置（配合畫面淡出淡入，不讓星球快速甩過去） */
+  snap(): void {
+    this.tilt = this.steady ? 0.72 : 1;
+    this.apply(1);
   }
 
   private apply(t: number): void {

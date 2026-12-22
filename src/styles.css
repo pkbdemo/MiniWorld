@@ -26,7 +26,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #141c33; fon
 #ui { position: fixed; inset: 0; pointer-events: none; }
 #ui > * { pointer-events: auto; }
 /* 這些只是排版用的容器：空白處要能拖曳星球 */
-#ui > .labels, #ui > .toasts, #ui > .topbar, #ui > .side, #ui > .bottom { pointer-events: none; }
+#ui > .labels, #ui > .curtain, #ui > .toasts, #ui > .topbar, #ui > .side, #ui > .bottom { pointer-events: none; }
 button { font: inherit; color: inherit; }
 .hidden { display: none !important; }
 .mono { font-family: var(--mono); }
@@ -163,6 +163,9 @@ button { font: inherit; color: inherit; }
 .station-label { background: rgba(47, 107, 79, 0.92); color: #fff; font-size: 11px; padding: 2px 8px; border-radius: 7px; }
 .fare { position: absolute; left: 0; top: 0; color: #ffe08a; font-weight: 800; font-size: 13.5px; white-space: nowrap; text-shadow: 0 1px 0 #6b4a12, 0 0 6px rgba(0, 0, 0, 0.6); animation: fare 1.4s ease-out forwards; }
 @keyframes fare { from { opacity: 0; margin-top: 0; } 15% { opacity: 1; } to { opacity: 0; margin-top: -40px; } }
+
+.curtain { position: absolute; inset: 0; background: #1f2a47; opacity: 0; transition: opacity 0.35s ease-out; }
+.curtain.on { opacity: 1; transition: opacity 0.2s ease-in; }
 
 /* ───────── 提示訊息 ───────── */
 .toasts { position: absolute; top: 76px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 6px; }

@@ -36,6 +36,7 @@ export interface HudHandlers {
   onImport(file: File): void;
   onToggleSound(): boolean;
   onToggleTiltShift(): boolean;
+  onToggleSteady(): boolean;
   onShare(): void;
   onFocusSite(): void;
   onUiSound(): void;
@@ -72,7 +73,8 @@ export class Hud {
   constructor(root: HTMLElement, private handlers: HudHandlers) {
     this.root = root;
     this.labels = h('div', { class: 'labels' });
-    root.append(this.labels, this.buildTop(), this.buildSide(), this.buildJournal(), this.buildBottom(), h('div', { class: 'toasts', id: 'toasts' }));
+    this.el.curtain = h('div', { class: 'curtain', 'aria-hidden': 'true' });
+    root.append(this.labels, this.el.curtain, this.buildTop(), this.buildSide(), this.buildJournal(), this.buildBottom(), h('div', { class: 'toasts', id: 'toasts' }));
     this.el.toasts = root.querySelector('#toasts')!;
   }
 
@@ -130,10 +132,13 @@ export class Hud {
     });
     const soundLabel = h('span', {});
     const tiltLabel = h('span', {});
+    const steadyLabel = h('span', {});
     const soundIcon = h('span', {});
     const item = (ic: string | HTMLElement, label: string | HTMLElement, fn: () => void) =>
       h('button', { class: 'menu-item', onclick: fn }, typeof ic === 'string' ? icon(ic) : ic, typeof label === 'string' ? h('span', {}, label) : label);
-    const refreshToggles = (sound: boolean, tilt: boolean) => {
+    const refreshToggles = (sound: boolean, tilt: boolean, steady: boolean) => {
+      this.toggles = { sound, tilt, steady };
+      steadyLabel.textContent = steady ? '跟拍鏡頭：平穩' : '跟拍鏡頭：跟著轉彎';
       soundLabel.textContent = sound ? '音效：開' : '音效：關';
       soundIcon.innerHTML = '';
       soundIcon.append(icon(sound ? ICONS.sound : ICONS.mute));
@@ -154,11 +159,15 @@ export class Hud {
       h('div', { class: 'menu-sep' }),
       item(soundIcon, soundLabel, () => {
         const s = this.handlers.onToggleSound();
-        refreshToggles(s, tiltLabel.textContent!.endsWith('開'));
+        refreshToggles(s, this.toggles.tilt, this.toggles.steady);
       }),
       item(ICONS.blur, tiltLabel, () => {
         const t = this.handlers.onToggleTiltShift();
-        refreshToggles(soundLabel.textContent!.endsWith('開'), t);
+        refreshToggles(this.toggles.sound, t, this.toggles.steady);
+      }),
+      item(ICONS.camera, steadyLabel, () => {
+        const s = this.handlers.onToggleSteady();
+        refreshToggles(this.toggles.sound, this.toggles.tilt, s);
       }),
       h('div', { class: 'menu-sep' }),
       item(ICONS.download, '匯出存檔', () => {
@@ -174,7 +183,13 @@ export class Hud {
     );
   }
 
-  refreshToggles: (sound: boolean, tilt: boolean) => void = () => {};
+  private toggles = { sound: true, tilt: true, steady: true };
+  refreshToggles!: (sound: boolean, tilt: boolean, steady: boolean) => void;
+
+  /** 換鏡位時的淡出淡入 */
+  setCurtain(on: boolean): void {
+    this.el.curtain.classList.toggle('on', on);
+  }
 
   toggleMenu(open = !this.menuOpen): void {
     this.menuOpen = open;
@@ -500,6 +515,7 @@ export class Hud {
         h('li', {}, '寒冷地區下雪會慢慢積雪，天氣回暖後積雪會融化；季節每 2 天輪替一次，南北半球相反。'),
         h('li', {}, '風車轉速跟著風級變化，風力發電機有切入風速；水車在雨後轉得更快。'),
         h('li', {}, '城鎮人口增加後會建機場、增設風力發電機與工廠；鐵道公司也會汰換舊型蒸汽機車。'),
+        h('li', {}, '看久了覺得暈？選單裡的「跟拍鏡頭」選「平穩」，並把畫面拉遠一點會更舒服。'),
         h('li', {}, '進度會自動存在這個瀏覽器裡。')
       ),
       h('div', { class: 'modal-actions' }, h('button', { class: 'btn primary', onclick: () => close() }, '知道了'))
